@@ -1,0 +1,13 @@
+.gradle/
+**/build/
+*.apk
+*.ap_
+*.idsig
+*.jks
+*.keystore
+android-tv/keystore/
+android-tv/local.properties
+.idea/
+.DS_Store
+backend/dist/
+node_modules/

@@ -1,0 +1,10 @@
+<resources>
+    <string name="app_name">Bóng Đá TV</string>
+    <string name="btn_refresh">Làm mới</string>
+    <string name="btn_filter_all">Tất cả</string>
+    <string name="btn_filter_live">Trực tiếp</string>
+    <string name="btn_filter_highlight">Highlight</string>
+    <string name="btn_settings">Cài đặt</string>
+    <string name="loading_matches">Đang tải lịch thi đấu bóng đá…</string>
+    <string name="empty_matches">Chưa có trận đấu hoặc lỗi kết nối. Bấm Làm mới để thử lại.</string>
+</resources>

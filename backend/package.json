@@ -1,0 +1,15 @@
+{
+  "name": "iptv-bongda-backend",
+  "version": "1.0.0",
+  "type": "module",
+  "description": "Self-hosted football live & highlights aggregator for IPTV_bongda Android TV",
+  "main": "server.mjs",
+  "scripts": {
+    "start": "node server.mjs",
+    "export": "node server.mjs --export",
+    "test": "node --test test/aggregator.test.mjs"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}

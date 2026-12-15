@@ -1,0 +1,30 @@
+{
+  "version": 1,
+  "disabledProviders": [],
+  "domains": {
+    "socolive": [
+      "https://json.vnres.co"
+    ],
+    "xoilac": [
+      "https://xoilacvav.tv",
+      "https://xoilacz.vip"
+    ],
+    "onplusApi": [
+      "https://tv-web.api.vinasports.com.vn/api/v2/publish/events/"
+    ],
+    "onplusWeb": [
+      "https://onplus.com.vn"
+    ],
+    "highlight24": [
+      "https://www.24h.com.vn/video-highlight-c953.html"
+    ]
+  },
+  "extraFeeds": [
+    {
+      "name": "Nguồn Bóng Đá M3U",
+      "type": "m3u",
+      "url": "https://raw.githubusercontent.com/Bixem159/bongda_IPTV/main/extra.m3u",
+      "enabled": false
+    }
+  ]
+}
