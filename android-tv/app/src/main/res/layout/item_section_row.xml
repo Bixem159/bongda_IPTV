@@ -19,7 +19,7 @@
     <androidx.leanback.widget.HorizontalGridView
         android:id="@+id/rvRowItems"
         android:layout_width="match_parent"
-        android:layout_height="178dp"
+        android:layout_height="206dp"
         android:clipChildren="false"
         android:clipToPadding="false" />
 </LinearLayout>

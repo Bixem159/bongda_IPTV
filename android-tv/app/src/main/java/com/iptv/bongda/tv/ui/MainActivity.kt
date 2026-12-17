@@ -35,6 +35,9 @@ class MainActivity : AppCompatActivity() {
     private val spotTimeFormat = SimpleDateFormat("HH:mm dd/MM", Locale.getDefault()).apply {
         timeZone = TimeZone.getTimeZone("Asia/Ho_Chi_Minh")
     }
+    private val spotHourFormat = SimpleDateFormat("HH:mm", Locale.getDefault()).apply {
+        timeZone = TimeZone.getTimeZone("Asia/Ho_Chi_Minh")
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -137,17 +140,24 @@ class MainActivity : AppCompatActivity() {
         val rows = ArrayList<SectionRow>()
 
         if (currentFilter == ContentFilter.ALL || currentFilter == ContentFilter.LIVE) {
-            val liveNow = feed.matches.filter { it.isLive }
-            if (liveNow.isNotEmpty()) {
-                rows.add(SectionRow("Đang Trực Tiếp", liveNow))
+            val liveNow = feed.matches
+                .filter { it.isLive }
+                .sortedWith(AggregatorRepository.MATCH_TIME_ASC_COMPARATOR)
+            liveNow.groupBy { it.provider }.forEach { (provider, list) ->
+                if (list.isNotEmpty()) {
+                    rows.add(SectionRow("Đang Trực Tiếp • $provider", list))
+                }
             }
-            val upcoming = feed.matches.filter { !it.isLive }
+            val upcoming = feed.matches
+                .filter { !it.isLive }
+                .sortedWith(AggregatorRepository.MATCH_TIME_ASC_COMPARATOR)
             if (upcoming.isNotEmpty()) {
                 rows.add(SectionRow("Lịch Thi Đấu Sắp Tới", upcoming))
             }
             feed.matches.groupBy { it.provider }.forEach { (provider, list) ->
-                if (list.isNotEmpty()) {
-                    rows.add(SectionRow("Nguồn $provider", list))
+                val sorted = list.sortedWith(AggregatorRepository.MATCH_TIME_ASC_COMPARATOR)
+                if (sorted.isNotEmpty()) {
+                    rows.add(SectionRow("Nguồn $provider", sorted))
                 }
             }
         }
@@ -182,11 +192,11 @@ class MainActivity : AppCompatActivity() {
 
         when {
             item.isLive -> {
-                binding.tvSpotBadge.text = if (item.statusLabel.isNotEmpty()) {
-                    "• ĐANG TRỰC TIẾP (${item.statusLabel})"
-                } else {
-                    "• ĐANG TRỰC TIẾP"
-                }
+                val since = if (item.startTimeEpochSec > 0L) {
+                    " từ ${spotHourFormat.format(Date(item.startTimeEpochSec * 1000L))}"
+                } else ""
+                val phase = if (item.statusLabel.isNotEmpty()) " (${item.statusLabel})" else ""
+                binding.tvSpotBadge.text = "• ĐANG TRỰC TIẾP$since$phase"
                 binding.tvSpotBadge.background = ContextCompat.getDrawable(this, R.drawable.badge_live_bg)
             }
             item.type == "highlight" -> {

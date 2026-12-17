@@ -1,6 +1,7 @@
 package com.iptv.bongda.tv.data
 
 import android.content.Context
+import com.iptv.bongda.tv.model.AltSourceTarget
 import com.iptv.bongda.tv.model.FeedResult
 import com.iptv.bongda.tv.model.FetchMode
 import com.iptv.bongda.tv.model.FootballItem
@@ -28,6 +29,15 @@ class AggregatorRepository(context: Context) {
 
     @Volatile
     private var lastConfig: RemoteConfig = RemoteConfig()
+
+    companion object {
+        val MATCH_TIME_ASC_COMPARATOR: Comparator<FootballItem> = compareBy(
+            { if (it.startTimeEpochSec > 0L) it.startTimeEpochSec else Long.MAX_VALUE },
+            { it.title.lowercase() },
+            { it.provider.lowercase() },
+            { it.commentator.lowercase() }
+        )
+    }
 
     suspend fun loadFeed(): FeedResult = loadFeedProgressive {}
 
@@ -67,8 +77,8 @@ class AggregatorRepository(context: Context) {
         val cfg = lastConfig
         val prefix = item.id.substringBefore(":")
         return when (prefix) {
-            "socolive" -> direct.resolveSoCoLive(item.target, cfg)
-            "xoilac" -> direct.resolveXoiLac(item.target)
+            "socolive" -> direct.resolveSoCoLive(item, cfg)
+            "xoilac" -> direct.resolveXoiLac(item)
             "onplus" -> direct.resolveOnPlus(item.target, cfg)
             "hl24" -> direct.resolveHighlight24(item.target)
             else -> emptyList()
@@ -146,7 +156,7 @@ class AggregatorRepository(context: Context) {
                 val currentMatches = if (hasFreshMatches) {
                     liveMatches.sortedWith(
                         compareByDescending<FootballItem> { it.isLive }
-                            .thenBy { if (it.startTimeEpochSec > 0) it.startTimeEpochSec else Long.MAX_VALUE }
+                            .then(MATCH_TIME_ASC_COMPARATOR)
                     )
                 } else {
                     cached?.matches.orEmpty()
@@ -205,7 +215,7 @@ class AggregatorRepository(context: Context) {
         val extraItems = extraJobs.awaitAll().flatten()
         val finalMatches = (socoJob.await() + xoiJob.await() + extraItems.filter { it.type != "highlight" }).sortedWith(
             compareByDescending<FootballItem> { it.isLive }
-                .thenBy { if (it.startTimeEpochSec > 0) it.startTimeEpochSec else Long.MAX_VALUE }
+                .then(MATCH_TIME_ASC_COMPARATOR)
         )
         val finalHighlights = onpJob.await() + hlJob.await() + extraItems.filter { it.type == "highlight" }
 
@@ -265,6 +275,16 @@ class AggregatorRepository(context: Context) {
                 put("target", item.target)
                 put("statusLabel", item.statusLabel)
                 put("scoreText", item.scoreText)
+                if (item.altTargets.isNotEmpty()) {
+                    val altArr = JSONArray()
+                    for (a in item.altTargets) {
+                        altArr.put(JSONObject().apply {
+                            put("label", a.label)
+                            put("target", a.target)
+                        })
+                    }
+                    put("altTargets", altArr)
+                }
             })
         }
         return arr
@@ -275,6 +295,17 @@ class AggregatorRepository(context: Context) {
         val out = ArrayList<FootballItem>(arr.length())
         for (i in 0 until arr.length()) {
             val o = arr.optJSONObject(i) ?: continue
+            val altList = ArrayList<AltSourceTarget>()
+            val altArr = o.optJSONArray("altTargets")
+            if (altArr != null) {
+                for (j in 0 until altArr.length()) {
+                    val ao = altArr.optJSONObject(j) ?: continue
+                    val t = ao.optString("target")
+                    if (t.isNotEmpty()) {
+                        altList.add(AltSourceTarget(ao.optString("label"), t))
+                    }
+                }
+            }
             out.add(
                 FootballItem(
                     id = o.optString("id"),
@@ -292,7 +323,8 @@ class AggregatorRepository(context: Context) {
                     isLive = o.optBoolean("isLive", false),
                     target = o.optString("target"),
                     statusLabel = o.optString("statusLabel"),
-                    scoreText = o.optString("scoreText")
+                    scoreText = o.optString("scoreText"),
+                    altTargets = altList
                 )
             )
         }

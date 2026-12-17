@@ -33,8 +33,9 @@ class XoiLacParserTest {
                 <div class="team-logo-group-away-logo"><img src="https://img/away.png"></div>
                 <div class="grid-match__team--away-name">Jeddah Sports Club</div>
                 <div class="grid-match-item__footer-center">
-                    <a href="/link/0" class="d-flex commentator"><span>RIO</span></a>
+                    <a href="/truc-tiep/al-bukayriyah-vs-jeddah-sports-club-luc-1920-ngay-15-12-2026/link/0" class="d-flex commentator"><span>RIO</span></a>
                 </div>
+                <div class="grid-match-item__footer-right"><a href="#" data-filter="commentator" class="commentator"><span>77</span></a></div>
             </div>
             <div class="grid-matches__item grid-matches__item-match match-tennis-item"
                  data-runtime="1797338500" data-status="1" data-sport="tennis">
@@ -68,6 +69,9 @@ class XoiLacParserTest {
         assertEquals("Al Bukayriyah vs Jeddah Sports Club", liveItem.title)
         assertEquals("Hạng Nhất Saudi Arabia", liveItem.league)
         assertEquals("RIO", liveItem.commentator)
+        assertEquals(1, liveItem.altTargets.size)
+        assertEquals("RIO", liveItem.altTargets[0].label)
+        assertEquals("https://xoilacz.vip/truc-tiep/al-bukayriyah-vs-jeddah-sports-club-luc-1920-ngay-15-12-2026/link/0", liveItem.altTargets[0].target)
         assertTrue(liveItem.isLive)
         assertEquals("HT", liveItem.statusLabel)
         assertEquals("https://img/home.png", liveItem.homeLogo)
@@ -79,5 +83,9 @@ class XoiLacParserTest {
         assertEquals("ENG U21 League 2", upcoming.league)
         assertFalse(upcoming.isLive)
         assertEquals("", upcoming.statusLabel)
+
+        val sorted = items.sortedWith(AggregatorRepository.MATCH_TIME_ASC_COMPARATOR)
+        assertEquals("Al Bukayriyah vs Jeddah Sports Club", sorted[0].title)
+        assertEquals("QPR U21 vs Swansea City U21", sorted[1].title)
     }
 }

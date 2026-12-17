@@ -2,7 +2,7 @@
 <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/cardRoot"
     android:layout_width="288dp"
-    android:layout_height="182dp"
+    android:layout_height="194dp"
     android:layout_marginEnd="14dp"
     android:background="@drawable/card_bg_selector"
     android:clickable="true"
@@ -68,7 +68,7 @@
                 android:textStyle="bold" />
         </LinearLayout>
 
-        <!-- 2. League Name -->
+        <!-- 2. League Name + BLV -->
         <TextView
             android:id="@+id/tvLeague"
             android:layout_width="match_parent"
@@ -79,6 +79,17 @@
             android:textColor="@color/text_secondary"
             android:textSize="11sp"
             android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/tvBlv"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="2dp"
+            android:ellipsize="end"
+            android:singleLine="true"
+            android:textColor="@color/accent_emerald"
+            android:textSize="10sp"
+            android:visibility="gone" />
 
         <!-- 3. Team VS Logos (for Live/Upcoming matches) -->
         <LinearLayout
@@ -91,8 +102,8 @@
 
             <ImageView
                 android:id="@+id/ivHomeLogo"
-                android:layout_width="46dp"
-                android:layout_height="46dp"
+                android:layout_width="42dp"
+                android:layout_height="42dp"
                 android:scaleType="fitCenter" />
 
             <TextView
@@ -107,8 +118,8 @@
 
             <ImageView
                 android:id="@+id/ivAwayLogo"
-                android:layout_width="46dp"
-                android:layout_height="46dp"
+                android:layout_width="42dp"
+                android:layout_height="42dp"
                 android:scaleType="fitCenter" />
         </LinearLayout>
 

@@ -24,6 +24,11 @@ data class StreamOption(
     val headers: Map<String, String> = emptyMap()
 ) : Serializable
 
+data class AltSourceTarget(
+    val label: String,
+    val target: String
+) : Serializable
+
 data class FootballItem(
     val id: String,
     val provider: String,
@@ -41,7 +46,8 @@ data class FootballItem(
     val target: String,
     val directStreams: List<StreamOption> = emptyList(),
     val statusLabel: String = "",
-    val scoreText: String = ""
+    val scoreText: String = "",
+    val altTargets: List<AltSourceTarget> = emptyList()
 ) : Serializable
 
 data class ExtraFeedConfig(

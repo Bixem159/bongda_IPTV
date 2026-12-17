@@ -17,6 +17,7 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.lifecycleScope
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
@@ -42,7 +43,7 @@ class PlayerActivity : AppCompatActivity() {
 
     companion object {
         const val EXTRA_ITEM = "extra_football_item"
-        private const val OSD_AUTO_HIDE_MS = 4500L
+        private const val OSD_AUTO_HIDE_MS = 7000L
     }
 
     private lateinit var binding: ActivityPlayerBinding
@@ -90,6 +91,13 @@ class PlayerActivity : AppCompatActivity() {
         } else {
             binding.tvOsdBadge.text = "• LIVE"
             binding.tvOsdBadge.background = ContextCompat.getDrawable(this, R.drawable.badge_live_bg)
+        }
+
+        binding.touchLayer.setOnClickListener {
+            toggleOsd()
+        }
+        binding.osdOverlay.setOnClickListener {
+            showOsd()
         }
 
         binding.btnPlayPause.setOnClickListener {
@@ -167,8 +175,10 @@ class PlayerActivity : AppCompatActivity() {
                     return@launch
                 }
                 streams = resolved
+                android.util.Log.d("BongDaTV", "Resolved ${resolved.size} streams for ${item.provider}: ${resolved.joinToString { "${it.label}=${it.url.take(60)}" }}")
                 buildServerButtons()
                 playStream(0)
+                showOsd()
             } catch (e: Exception) {
                 showErrorCard("Lỗi lấy link: ${e.message}")
             }
@@ -177,20 +187,23 @@ class PlayerActivity : AppCompatActivity() {
 
     private fun buildServerButtons() {
         binding.serverBar.removeAllViews()
+        binding.serverRow.visibility = if (streams.isNotEmpty()) View.VISIBLE else View.GONE
+        val dp = resources.displayMetrics.density
         streams.forEachIndexed { idx, opt ->
             val btn = Button(this).apply {
                 text = opt.label
                 isAllCaps = false
-                textSize = 12f
+                textSize = 13f
                 setTextColor(resources.getColor(R.color.text_primary, theme))
                 setBackgroundResource(R.drawable.pill_btn_selector)
-                setPadding(24, 6, 24, 6)
+                setPadding((16 * dp).toInt(), (4 * dp).toInt(), (16 * dp).toInt(), (4 * dp).toInt())
                 isFocusable = true
+                isClickable = true
                 isSelected = idx == currentStreamIndex
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT,
-                    (34 * resources.displayMetrics.density).toInt()
-                ).apply { marginEnd = 8 }
+                    (38 * dp).toInt()
+                ).apply { marginEnd = (10 * dp).toInt() }
                 setOnClickListener {
                     playStream(idx)
                     showOsd()
@@ -257,7 +270,12 @@ class PlayerActivity : AppCompatActivity() {
 
         player = exo
         binding.playerView.player = exo
-        exo.setMediaItem(MediaItem.fromUri(opt.url))
+        val mediaItemBuilder = MediaItem.Builder().setUri(opt.url)
+        when (opt.type.lowercase()) {
+            "hls" -> mediaItemBuilder.setMimeType(MimeTypes.APPLICATION_M3U8)
+            "dash" -> mediaItemBuilder.setMimeType(MimeTypes.APPLICATION_MPD)
+        }
+        exo.setMediaItem(mediaItemBuilder.build())
         exo.prepare()
         exo.playWhenReady = true
         startProgressLoop()
@@ -289,11 +307,22 @@ class PlayerActivity : AppCompatActivity() {
     }
 
     private fun showErrorCard(message: String) {
+        hideOsdJob?.cancel()
         binding.playerLoading.visibility = View.GONE
-        binding.osdOverlay.visibility = View.GONE
+        binding.osdOverlay.visibility = if (streams.size > 1) View.VISIBLE else View.GONE
         binding.tvErrorMsg.text = message
         binding.errorCard.visibility = View.VISIBLE
         binding.btnErrorRetry.requestFocus()
+    }
+
+    private fun toggleOsd() {
+        if (binding.errorCard.visibility == View.VISIBLE) return
+        if (binding.osdOverlay.visibility == View.VISIBLE) {
+            hideOsdJob?.cancel()
+            binding.osdOverlay.visibility = View.GONE
+        } else {
+            showOsd()
+        }
     }
 
     private fun showOsd() {

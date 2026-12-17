@@ -13,6 +13,15 @@
         app:resize_mode="fit"
         app:use_controller="false" />
 
+    <!-- Reliable tap target over video surface for tablet touch -->
+    <View
+        android:id="@+id/touchLayer"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="@android:color/transparent"
+        android:clickable="true"
+        android:focusable="false" />
+
     <ProgressBar
         android:id="@+id/playerLoading"
         android:layout_width="52dp"
@@ -73,15 +82,17 @@
         </LinearLayout>
     </LinearLayout>
 
-    <!-- TV OSD Overlay -->
+    <!-- TV & Tablet OSD Overlay -->
     <LinearLayout
         android:id="@+id/osdOverlay"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_gravity="bottom"
-        android:background="#D9090D16"
+        android:background="#E0090D16"
+        android:clickable="true"
+        android:focusable="false"
         android:orientation="vertical"
-        android:paddingHorizontal="28dp"
+        android:paddingHorizontal="24dp"
         android:paddingTop="14dp"
         android:paddingBottom="18dp"
         android:visibility="visible">
@@ -163,7 +174,42 @@
                 android:textSize="12sp" />
         </LinearLayout>
 
-        <!-- Controls + Server Switcher Bar -->
+        <!-- Row 1: Dedicated Server / BLV Switcher Bar (easy tap on tablet + D-pad) -->
+        <LinearLayout
+            android:id="@+id/serverRow"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:visibility="gone">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginEnd="10dp"
+                android:text="Server / BLV:"
+                android:textColor="@color/accent_gold"
+                android:textSize="12sp"
+                android:textStyle="bold" />
+
+            <HorizontalScrollView
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:fillViewport="false"
+                android:scrollbars="none">
+
+                <LinearLayout
+                    android:id="@+id/serverBar"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal" />
+            </HorizontalScrollView>
+        </LinearLayout>
+
+        <!-- Row 2: Playback Controls -->
         <HorizontalScrollView
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -179,48 +225,48 @@
                 <Button
                     android:id="@+id/btnPlayPause"
                     android:layout_width="wrap_content"
-                    android:layout_height="34dp"
-                    android:layout_marginEnd="8dp"
+                    android:layout_height="38dp"
+                    android:layout_marginEnd="10dp"
                     android:background="@drawable/pill_btn_selector"
                     android:focusable="true"
-                    android:paddingHorizontal="14dp"
+                    android:paddingHorizontal="16dp"
                     android:text="Tạm dừng"
                     android:textAllCaps="false"
                     android:textColor="@color/text_primary"
-                    android:textSize="12sp" />
+                    android:textSize="13sp" />
 
                 <Button
                     android:id="@+id/btnRetryStream"
                     android:layout_width="wrap_content"
-                    android:layout_height="34dp"
-                    android:layout_marginEnd="8dp"
+                    android:layout_height="38dp"
+                    android:layout_marginEnd="10dp"
                     android:background="@drawable/pill_btn_selector"
                     android:focusable="true"
-                    android:paddingHorizontal="14dp"
+                    android:paddingHorizontal="16dp"
                     android:text="Tải lại link"
                     android:textAllCaps="false"
                     android:textColor="@color/text_primary"
-                    android:textSize="12sp" />
+                    android:textSize="13sp" />
 
                 <Button
                     android:id="@+id/btnZoomMode"
                     android:layout_width="wrap_content"
-                    android:layout_height="34dp"
+                    android:layout_height="38dp"
                     android:layout_marginEnd="14dp"
                     android:background="@drawable/pill_btn_selector"
                     android:focusable="true"
-                    android:paddingHorizontal="14dp"
+                    android:paddingHorizontal="16dp"
                     android:text="Tỉ lệ: Vừa"
                     android:textAllCaps="false"
                     android:textColor="@color/text_primary"
-                    android:textSize="12sp" />
+                    android:textSize="13sp" />
 
-                <LinearLayout
-                    android:id="@+id/serverBar"
+                <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:gravity="center_vertical"
-                    android:orientation="horizontal" />
+                    android:text="Chạm màn hình để ẩn/hiện"
+                    android:textColor="@color/text_secondary"
+                    android:textSize="11sp" />
             </LinearLayout>
         </HorizontalScrollView>
     </LinearLayout>

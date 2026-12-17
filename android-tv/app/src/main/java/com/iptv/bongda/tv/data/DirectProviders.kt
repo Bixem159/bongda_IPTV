@@ -1,6 +1,7 @@
 package com.iptv.bongda.tv.data
 
 import android.util.Base64
+import com.iptv.bongda.tv.model.AltSourceTarget
 import com.iptv.bongda.tv.model.ExtraFeedConfig
 import com.iptv.bongda.tv.model.FootballItem
 import com.iptv.bongda.tv.model.RemoteConfig
@@ -128,18 +129,25 @@ class DirectProviders(private val client: OkHttpClient) {
             val away = XoiLacParser.formatClubName(m.optString("guestName"))
             val title = if (home.isNotEmpty() && away.isNotEmpty()) "$home vs $away" else m.optString("subCateName", "Bóng đá")
             val anchors = m.optJSONArray("anchors") ?: continue
-            var firstRoom = ""
-            val blvList = ArrayList<String>()
+            val anchorTargets = ArrayList<AltSourceTarget>()
+            val blvNames = ArrayList<String>()
             var fallbackIcon = ""
             for (j in 0 until anchors.length()) {
                 val a = anchors.optJSONObject(j) ?: continue
                 val room = a.optJSONObject("anchor")?.optString("roomNum").orEmpty()
-                if (firstRoom.isEmpty() && room.isNotEmpty()) firstRoom = room
-                val nick = a.optString("nickName")
-                if (nick.isNotEmpty() && blvList.size < 2) blvList.add(nick)
+                val nick = a.optString("nickName").trim().ifEmpty { "BLV ${j + 1}" }
+                if (room.isNotEmpty()) {
+                    anchorTargets.add(AltSourceTarget(nick, room))
+                    blvNames.add(nick)
+                }
                 if (fallbackIcon.isEmpty()) fallbackIcon = a.optString("icon")
             }
-            if (firstRoom.isEmpty()) continue
+            if (anchorTargets.isEmpty()) continue
+            val firstRoom = anchorTargets[0].target
+            val distinctBlv = blvNames.distinct()
+            val blvSummary = if (distinctBlv.size <= 3) distinctBlv.joinToString(", ")
+            else "${distinctBlv.take(3).joinToString(", ")} (+${distinctBlv.size - 3})"
+
             out.add(
                 FootballItem(
                     id = "socolive:$firstRoom",
@@ -147,7 +155,7 @@ class DirectProviders(private val client: OkHttpClient) {
                     type = "live",
                     title = title,
                     league = m.optString("subCateName", "Bóng đá"),
-                    commentator = blvList.joinToString(", "),
+                    commentator = blvSummary,
                     homeTeam = home,
                     awayTeam = away,
                     homeLogo = m.optString("hostIcon"),
@@ -155,33 +163,65 @@ class DirectProviders(private val client: OkHttpClient) {
                     poster = m.optString("hostIcon").ifEmpty { fallbackIcon },
                     startTimeEpochSec = matchTimeSec,
                     isLive = isLive,
-                    target = firstRoom
+                    target = firstRoom,
+                    altTargets = anchorTargets
                 )
             )
         }
         return out
     }
 
-    suspend fun resolveSoCoLive(roomNum: String, config: RemoteConfig): List<StreamOption> {
-        val candidates = (listOf(activeSoCoBase) + config.urlsFor("socolive")).distinct()
-            .map { "$it/room/$roomNum/detail.json?v=${System.currentTimeMillis()}" }
-        val (_, text) = fetchFirstAvailable(candidates)
-        val payload = parseJsonp(text)
-        val stream = payload.optJSONObject("data")?.optJSONObject("stream") ?: return emptyList()
-        val list = ArrayList<StreamOption>()
-        stream.optString("hdM3u8").takeIf { it.startsWith("http") }?.let {
-            list.add(StreamOption("HLS HD", it, "hls"))
+    suspend fun resolveSoCoLive(item: FootballItem, config: RemoteConfig): List<StreamOption> = coroutineScope {
+        val rooms = if (item.altTargets.isNotEmpty()) {
+            item.altTargets.take(6)
+        } else {
+            listOf(AltSourceTarget(item.commentator.ifEmpty { "SoCoLive" }, item.target))
         }
-        stream.optString("m3u8").takeIf { it.startsWith("http") }?.let {
-            list.add(StreamOption("HLS", it, "hls"))
-        }
-        stream.optString("hdFlv").takeIf { it.startsWith("http") }?.let {
-            list.add(StreamOption("FLV HD", it, "flv"))
-        }
-        stream.optString("flv").takeIf { it.startsWith("http") }?.let {
-            list.add(StreamOption("FLV", it, "flv"))
-        }
-        return list
+        val showBlvPrefix = rooms.size > 1
+        val bases = (listOf(activeSoCoBase) + config.urlsFor("socolive")).distinct()
+
+        val resolvedPerRoom = rooms.mapIndexed { idx, roomTarget ->
+            async {
+                try {
+                    val candidates = bases.map { "$it/room/${roomTarget.target}/detail.json?v=${System.currentTimeMillis()}" }
+                    val (_, text) = fetchFirstAvailable(candidates, callTimeoutSec = 5L)
+                    val payload = parseJsonp(text)
+                    val stream = payload.optJSONObject("data")?.optJSONObject("stream") ?: return@async emptyList()
+                    val list = ArrayList<StreamOption>()
+                    val prefix = if (showBlvPrefix) "${roomTarget.label} • " else ""
+                    if (idx == 0) {
+                        stream.optString("hdM3u8").takeIf { it.startsWith("http") }?.let {
+                            list.add(StreamOption("${prefix}HLS HD", it, "hls"))
+                        }
+                        stream.optString("m3u8").takeIf { it.startsWith("http") }?.let {
+                            list.add(StreamOption("${prefix}HLS", it, "hls"))
+                        }
+                        stream.optString("hdFlv").takeIf { it.startsWith("http") }?.let {
+                            list.add(StreamOption("${prefix}FLV HD", it, "flv"))
+                        }
+                        stream.optString("flv").takeIf { it.startsWith("http") }?.let {
+                            list.add(StreamOption("${prefix}FLV", it, "flv"))
+                        }
+                    } else {
+                        val hls = stream.optString("hdM3u8").takeIf { it.startsWith("http") }
+                            ?: stream.optString("m3u8").takeIf { it.startsWith("http") }
+                        if (hls != null) {
+                            list.add(StreamOption("${roomTarget.label} • HD", hls, "hls"))
+                        }
+                        val flv = stream.optString("hdFlv").takeIf { it.startsWith("http") }
+                            ?: stream.optString("flv").takeIf { it.startsWith("http") }
+                        if (flv != null && (hls == null || list.isEmpty())) {
+                            list.add(StreamOption("${roomTarget.label} • FLV", flv, "flv"))
+                        }
+                    }
+                    list
+                } catch (_: Exception) {
+                    emptyList()
+                }
+            }
+        }.awaitAll().flatten()
+
+        resolvedPerRoom
     }
 
     // --- 2. Xôi Lạc ---
@@ -196,7 +236,9 @@ class DirectProviders(private val client: OkHttpClient) {
         val seen = HashSet<String>()
 
         fun appendFromHtml(chunkHtml: String) {
-            for (item in XoiLacParser.parseFootballCards(chunkHtml, origin, nowSec)) {
+            val parsed = XoiLacParser.parseFootballCards(chunkHtml, origin, nowSec)
+            android.util.Log.d("BongDaTV", "XoiLac chunk len=${chunkHtml.length} parsed=${parsed.size} firstLeague=${parsed.firstOrNull()?.league}")
+            for (item in parsed) {
                 if (seen.add(item.target)) {
                     out.add(item)
                 }
@@ -236,7 +278,27 @@ class DirectProviders(private val client: OkHttpClient) {
         out
     }
 
-    suspend fun resolveXoiLac(matchUrl: String): List<StreamOption> = coroutineScope {
+    suspend fun resolveXoiLac(item: FootballItem): List<StreamOption> = coroutineScope {
+        val targets = if (item.altTargets.size > 1) {
+            item.altTargets.take(4)
+        } else {
+            listOf(AltSourceTarget(item.commentator.ifEmpty { "Server" }, item.target))
+        }
+        val showLabelPrefix = targets.size > 1
+
+        val perTarget = targets.map { targetEntry ->
+            async {
+                resolveXoiLacSinglePage(
+                    matchUrl = targetEntry.target,
+                    prefix = if (showLabelPrefix) "${targetEntry.label} • " else ""
+                )
+            }
+        }.awaitAll().flatten()
+
+        perTarget.distinctBy { it.url }
+    }
+
+    private suspend fun resolveXoiLacSinglePage(matchUrl: String, prefix: String): List<StreamOption> = coroutineScope {
         val (finalUrl, html) = getText(matchUrl, mapOf("Referer" to xoiLacHome))
         val origin = URL(finalUrl).let { "${it.protocol}://${it.host}" }
         val headers = mapOf("User-Agent" to HttpClientProvider.USER_AGENT, "Referer" to "$origin/")
@@ -274,7 +336,7 @@ class DirectProviders(private val client: OkHttpClient) {
                                 }
                             if (streamUrl != null) {
                                 StreamOption(
-                                    label = "Server ${idx + 1}",
+                                    label = "${prefix}Server ${idx + 1}",
                                     url = streamUrl,
                                     type = if (streamUrl.contains(".flv", true)) "flv" else "hls",
                                     headers = headers
@@ -294,7 +356,7 @@ class DirectProviders(private val client: OkHttpClient) {
             val direct = Regex("""https?://[^\s"'\\<>]+\.(?:m3u8|flv)[^\s"'\\<>]*""", RegexOption.IGNORE_CASE)
                 .findAll(html).map { it.value.replace("\\/", "/") }.distinct().take(4).toList()
             direct.forEachIndexed { i, u ->
-                streams.add(StreamOption("HLS ${i + 1}", u, if (u.contains(".flv", true)) "flv" else "hls", headers))
+                streams.add(StreamOption("${prefix}HLS ${i + 1}", u, if (u.contains(".flv", true)) "flv" else "hls", headers))
             }
         }
         streams

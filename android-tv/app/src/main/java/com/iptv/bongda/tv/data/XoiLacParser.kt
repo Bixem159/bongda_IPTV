@@ -1,5 +1,6 @@
 package com.iptv.bongda.tv.data
 
+import com.iptv.bongda.tv.model.AltSourceTarget
 import com.iptv.bongda.tv.model.FootballItem
 import java.text.SimpleDateFormat
 import java.util.Base64
@@ -20,8 +21,12 @@ object XoiLacParser {
         "and", "of", "the", "et", "al", "el"
     )
 
-    private val CARD_BLOCK_REGEX = Regex(
-        """<div\b[^>]*class=["'][^"']*match-football-item[^"']*["']([\s\S]*?)(?=<div\b[^>]*class=["']grid-matches__item|$)""",
+    private val ITEM_SPLIT_REGEX = Regex(
+        """<div\b[^>]*class=["'][^"']*\bgrid-matches__item\b""",
+        RegexOption.IGNORE_CASE
+    )
+    private val END_BOUNDARY_REGEX = Regex(
+        """btn-loadmore|tab-pane|id=["']basketball["']|id=["']tennis["']|id=["']volleyball["']""",
         RegexOption.IGNORE_CASE
     )
     private val HREF_REGEX = Regex("""href=["']([^"']*/truc-tiep/[^"']+)["']""", RegexOption.IGNORE_CASE)
@@ -49,10 +54,11 @@ object XoiLacParser {
         """team-logo-group-away-logo[\s\S]*?<img\b[^>]*?(?:data-src|src)=["']([^"']+)["']""",
         RegexOption.IGNORE_CASE
     )
-    private val BLV_REGEX = Regex(
-        """class=["'][^"']*\bcommentator\b[^"']*["'][\s\S]*?<span[^>]*>([\s\S]*?)</span>""",
+    private val BLV_ANCHOR_REGEX = Regex(
+        """<a\b([^>]*\bcommentator\b[^>]*)>[\s\S]*?<span[^>]*>([\s\S]*?)</span>""",
         RegexOption.IGNORE_CASE
     )
+    private val ATTR_HREF_REGEX = Regex("""href=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
     private val RUNTIME_REGEX = Regex("""data-runtime=["']?(\d+)["']?""", RegexOption.IGNORE_CASE)
     private val STATUS_REGEX = Regex("""data-status=["']?(\d+)["']?""", RegexOption.IGNORE_CASE)
     private val SPORT_REGEX = Regex("""data-sport=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
@@ -71,9 +77,12 @@ object XoiLacParser {
         val out = ArrayList<FootballItem>()
         val seen = HashSet<String>()
 
-        for (match in CARD_BLOCK_REGEX.findAll(html)) {
-            val block = match.value
-            val sportAttr = SPORT_REGEX.find(block)?.groupValues?.get(1).orEmpty()
+        for (rawChunk in ITEM_SPLIT_REGEX.split(html).drop(1)) {
+            val tagHeader = rawChunk.substringBefore('>', "")
+            if (!tagHeader.contains("match-football-item", ignoreCase = true)) continue
+            val boundaryMatch = END_BOUNDARY_REGEX.find(rawChunk)
+            val block = if (boundaryMatch != null) rawChunk.substring(0, boundaryMatch.range.first) else rawChunk
+            val sportAttr = SPORT_REGEX.find(tagHeader)?.groupValues?.get(1).orEmpty()
             if (sportAttr.isNotEmpty() && !sportAttr.equals("football", ignoreCase = true)) continue
 
             val rawHref = HREF_REGEX.find(block)?.groupValues?.get(1) ?: continue
@@ -126,12 +135,30 @@ object XoiLacParser {
 
             val homeLogo = HOME_LOGO_REGEX.find(block)?.groupValues?.get(1).orEmpty()
             val awayLogo = AWAY_LOGO_REGEX.find(block)?.groupValues?.get(1).orEmpty()
-            val commentator = BLV_REGEX.findAll(block)
-                .map { cleanText(it.groupValues[1]) }
-                .filter { it.isNotEmpty() }
-                .distinct()
-                .take(3)
-                .joinToString(", ")
+            val blvSection = block
+                .substringAfter("grid-match-item__footer-center", block)
+                .substringBefore("grid-match-item__footer-right")
+            val blvPairs = BLV_ANCHOR_REGEX.findAll(blvSection).mapNotNull { m ->
+                val attrs = m.groupValues[1]
+                if (attrs.contains("data-filter", ignoreCase = true)) return@mapNotNull null
+                val name = cleanText(m.groupValues[2])
+                if (name.isEmpty() || name.all { it.isDigit() }) return@mapNotNull null
+                val linkHref = ATTR_HREF_REGEX.find(attrs)?.groupValues?.get(1).orEmpty()
+                if (!linkHref.contains("/link/", ignoreCase = true)) return@mapNotNull null
+                val linkUrl = when {
+                    linkHref.startsWith("http") -> linkHref
+                    linkHref.startsWith("/") -> "$origin$linkHref"
+                    else -> "$origin/$linkHref"
+                }
+                AltSourceTarget(name, linkUrl)
+            }.distinctBy { it.label + "|" + it.target }.toList()
+
+            val blvNames = blvPairs.map { it.label }.distinct()
+            val commentator = when {
+                blvNames.isEmpty() -> ""
+                blvNames.size <= 3 -> blvNames.joinToString(", ")
+                else -> "${blvNames.take(3).joinToString(", ")} (+${blvNames.size - 3})"
+            }
 
             val encoded = Base64.getUrlEncoder().withoutPadding()
                 .encodeToString(fullUrl.toByteArray(Charsets.UTF_8))
@@ -152,7 +179,8 @@ object XoiLacParser {
                     startTimeEpochSec = kickoff,
                     isLive = isLive,
                     target = fullUrl,
-                    statusLabel = statusLabel
+                    statusLabel = statusLabel,
+                    altTargets = blvPairs
                 )
             )
         }

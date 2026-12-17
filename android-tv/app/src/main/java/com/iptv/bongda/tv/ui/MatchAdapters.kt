@@ -93,6 +93,9 @@ class MatchCardAdapter(
         private val timeFormat = SimpleDateFormat("HH:mm dd/MM", Locale.getDefault()).apply {
             timeZone = TimeZone.getTimeZone("Asia/Ho_Chi_Minh")
         }
+        private val hourFormat = SimpleDateFormat("HH:mm", Locale.getDefault()).apply {
+            timeZone = TimeZone.getTimeZone("Asia/Ho_Chi_Minh")
+        }
         private var currentItem: FootballItem? = null
 
         init {
@@ -113,6 +116,12 @@ class MatchCardAdapter(
             binding.tvTitle.text = item.title
             binding.tvLeague.text = item.league
             binding.tvLeague.visibility = if (item.league.isNotEmpty()) View.VISIBLE else View.GONE
+            if (item.commentator.isNotEmpty() && item.type != "highlight") {
+                binding.tvBlv.text = "BLV: ${item.commentator}"
+                binding.tvBlv.visibility = View.VISIBLE
+            } else {
+                binding.tvBlv.visibility = View.GONE
+            }
             binding.tvCenterVs.text = item.scoreText.ifEmpty { "VS" }
             binding.tvCenterVs.setTextColor(
                 ContextCompat.getColor(
@@ -123,7 +132,11 @@ class MatchCardAdapter(
 
             when {
                 item.isLive -> {
-                    binding.tvBadge.text = if (item.statusLabel.isNotEmpty()) "• LIVE • ${item.statusLabel}" else "• LIVE"
+                    val since = if (item.startTimeEpochSec > 0L) {
+                        " từ ${hourFormat.format(Date(item.startTimeEpochSec * 1000L))}"
+                    } else ""
+                    val phase = if (item.statusLabel.isNotEmpty()) " • ${item.statusLabel}" else ""
+                    binding.tvBadge.text = "• LIVE$since$phase"
                     binding.tvBadge.background = ContextCompat.getDrawable(ctx, R.drawable.badge_live_bg)
                 }
                 item.type == "highlight" -> {
