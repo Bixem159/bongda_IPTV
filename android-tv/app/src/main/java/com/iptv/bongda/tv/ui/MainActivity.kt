@@ -14,6 +14,8 @@ import com.iptv.bongda.tv.model.ContentFilter
 import com.iptv.bongda.tv.model.FeedResult
 import com.iptv.bongda.tv.model.FootballItem
 import com.iptv.bongda.tv.model.SectionRow
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -28,6 +30,7 @@ class MainActivity : AppCompatActivity() {
 
     private var currentFeed: FeedResult? = null
     private var currentFilter = ContentFilter.ALL
+    private var loadJob: Job? = null
 
     private val spotTimeFormat = SimpleDateFormat("HH:mm dd/MM", Locale.getDefault()).apply {
         timeZone = TimeZone.getTimeZone("Asia/Ho_Chi_Minh")
@@ -74,33 +77,63 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun loadData() {
-        binding.progressLoading.visibility = View.VISIBLE
+        loadJob?.cancel()
+        val startMs = System.currentTimeMillis()
+        val hadDataBefore = currentFeed != null &&
+            (currentFeed!!.matches.isNotEmpty() || currentFeed!!.highlights.isNotEmpty())
+        if (!hadDataBefore) {
+            binding.progressLoading.visibility = View.VISIBLE
+        }
         binding.tvEmpty.visibility = View.GONE
         binding.tvStatus.text = "Đang tải lịch bóng đá…"
 
-        lifecycleScope.launch {
-            try {
-                val feed = repo.loadFeed()
-                currentFeed = feed
-                val liveCount = feed.matches.count { it.isLive }
-                binding.tvStatus.text =
-                    "${feed.sourceLabel} • $liveCount LIVE • ${feed.matches.size} trận • ${feed.highlights.size} highlight"
-                renderRows()
-                if (binding.rvSections.childCount > 0) {
-                    binding.rvSections.requestFocus()
+        var hasFocusedRows = false
+
+        fun applyFeed(feed: FeedResult, isFinal: Boolean) {
+            currentFeed = feed
+            val liveCount = feed.matches.count { it.isLive }
+            val elapsedSec = String.format(Locale.US, "%.1fs", (System.currentTimeMillis() - startMs) / 1000.0)
+            binding.tvStatus.text = if (isFinal) {
+                "${feed.sourceLabel} • $liveCount LIVE • ${feed.matches.size} trận • ${feed.highlights.size} highlight ($elapsedSec)"
+            } else {
+                "${feed.sourceLabel} • $liveCount LIVE • ${feed.matches.size} trận • ${feed.highlights.size} highlight"
+            }
+            val hadRows = renderRows()
+            if (hadRows) {
+                binding.progressLoading.visibility = View.GONE
+                if (!hasFocusedRows) {
+                    hasFocusedRows = true
+                    binding.rvSections.post {
+                        if (binding.rvSections.childCount > 0) {
+                            binding.rvSections.requestFocus()
+                        }
+                    }
                 }
+            }
+        }
+
+        loadJob = lifecycleScope.launch {
+            try {
+                val finalFeed = repo.loadFeedProgressive { partial ->
+                    applyFeed(partial, isFinal = false)
+                }
+                applyFeed(finalFeed, isFinal = true)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                binding.tvStatus.text = "Lỗi tải dữ liệu: ${e.message}"
-                binding.tvEmpty.visibility = View.VISIBLE
-                binding.spotlightPanel.visibility = View.GONE
+                if (currentFeed == null) {
+                    binding.tvStatus.text = "Lỗi tải dữ liệu: ${e.message}"
+                    binding.tvEmpty.visibility = View.VISIBLE
+                    binding.spotlightPanel.visibility = View.GONE
+                }
             } finally {
                 binding.progressLoading.visibility = View.GONE
             }
         }
     }
 
-    private fun renderRows() {
-        val feed = currentFeed ?: return
+    private fun renderRows(): Boolean {
+        val feed = currentFeed ?: return false
         val rows = ArrayList<SectionRow>()
 
         if (currentFilter == ContentFilter.ALL || currentFilter == ContentFilter.LIVE) {
@@ -135,16 +168,25 @@ class MainActivity : AppCompatActivity() {
             binding.spotlightPanel.visibility = View.GONE
         }
         binding.tvEmpty.visibility = if (rows.isEmpty()) View.VISIBLE else View.GONE
+        return rows.isNotEmpty()
     }
 
     private fun updateSpotlight(item: FootballItem) {
         binding.spotlightPanel.visibility = View.VISIBLE
-        binding.tvSpotTitle.text = item.title
+        binding.tvSpotTitle.text = if (item.scoreText.isNotEmpty() && item.homeTeam.isNotEmpty() && item.awayTeam.isNotEmpty()) {
+            "${item.homeTeam}  ${item.scoreText}  ${item.awayTeam}"
+        } else {
+            item.title
+        }
         binding.tvSpotProvider.text = "Nguồn: ${item.provider}"
 
         when {
             item.isLive -> {
-                binding.tvSpotBadge.text = "• ĐANG TRỰC TIẾP"
+                binding.tvSpotBadge.text = if (item.statusLabel.isNotEmpty()) {
+                    "• ĐANG TRỰC TIẾP (${item.statusLabel})"
+                } else {
+                    "• ĐANG TRỰC TIẾP"
+                }
                 binding.tvSpotBadge.background = ContextCompat.getDrawable(this, R.drawable.badge_live_bg)
             }
             item.type == "highlight" -> {

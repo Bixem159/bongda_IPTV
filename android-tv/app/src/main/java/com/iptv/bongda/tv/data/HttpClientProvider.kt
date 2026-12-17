@@ -8,12 +8,17 @@ import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.dnsoverhttps.DnsOverHttps
 import java.io.File
+import java.net.Inet4Address
 import java.net.InetAddress
 import java.util.concurrent.TimeUnit
 
 object HttpClientProvider {
     const val USER_AGENT =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+
+    private val DOH_FIRST_KEYWORDS = listOf(
+        "xoilac", "socolive", "vnres", "sportlive", "sportpulse", "apiscore"
+    )
 
     @Volatile
     private var client: OkHttpClient? = null
@@ -25,35 +30,59 @@ object HttpClientProvider {
     }
 
     private fun buildClient(appContext: Context): OkHttpClient {
-        val bootstrap = OkHttpClient.Builder()
-            .connectionPool(ConnectionPool(10, 5, TimeUnit.MINUTES))
-            .connectTimeout(10, TimeUnit.SECONDS)
-            .readTimeout(20, TimeUnit.SECONDS)
-            .cache(Cache(File(appContext.cacheDir, "http_cache"), 20L * 1024L * 1024L))
+        val pool = ConnectionPool(12, 5, TimeUnit.MINUTES)
+        val cache = Cache(File(appContext.cacheDir, "http_cache"), 20L * 1024L * 1024L)
+
+        val dohClient = OkHttpClient.Builder()
+            .connectionPool(pool)
+            .connectTimeout(3, TimeUnit.SECONDS)
+            .readTimeout(4, TimeUnit.SECONDS)
+            .callTimeout(4, TimeUnit.SECONDS)
             .build()
 
         val doh = DnsOverHttps.Builder()
-            .client(bootstrap)
+            .client(dohClient)
             .url("https://1.1.1.1/dns-query".toHttpUrl())
             .bootstrapDnsHosts(
                 InetAddress.getByName("1.1.1.1"),
                 InetAddress.getByName("1.0.0.1")
             )
+            .includeIPv6(false)
             .build()
 
-        val fallbackDns = object : Dns {
+        fun preferIpv4(addrs: List<InetAddress>): List<InetAddress> {
+            val v4 = addrs.filterIsInstance<Inet4Address>()
+            return v4.ifEmpty { addrs }
+        }
+
+        val smartDns = object : Dns {
             override fun lookup(hostname: String): List<InetAddress> {
-                return try {
-                    val res = doh.lookup(hostname)
-                    if (res.isNotEmpty()) res else Dns.SYSTEM.lookup(hostname)
-                } catch (_: Exception) {
-                    Dns.SYSTEM.lookup(hostname)
+                val hostLower = hostname.lowercase()
+                val dohFirst = DOH_FIRST_KEYWORDS.any { hostLower.contains(it) }
+                return if (dohFirst) {
+                    try {
+                        val res = doh.lookup(hostname)
+                        if (res.isNotEmpty()) preferIpv4(res) else preferIpv4(Dns.SYSTEM.lookup(hostname))
+                    } catch (_: Exception) {
+                        preferIpv4(Dns.SYSTEM.lookup(hostname))
+                    }
+                } else {
+                    try {
+                        val sys = Dns.SYSTEM.lookup(hostname)
+                        if (sys.isNotEmpty()) preferIpv4(sys) else preferIpv4(doh.lookup(hostname))
+                    } catch (_: Exception) {
+                        preferIpv4(doh.lookup(hostname))
+                    }
                 }
             }
         }
 
-        return bootstrap.newBuilder()
-            .dns(fallbackDns)
+        return OkHttpClient.Builder()
+            .connectionPool(pool)
+            .cache(cache)
+            .dns(smartDns)
+            .connectTimeout(4, TimeUnit.SECONDS)
+            .readTimeout(12, TimeUnit.SECONDS)
             .followRedirects(true)
             .followSslRedirects(true)
             .build()

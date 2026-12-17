@@ -90,7 +90,7 @@ object RemoteConfigManager {
         val fetched = withContext(Dispatchers.IO) {
             runCatching {
                 val shortClient = client.newBuilder()
-                    .callTimeout(6, TimeUnit.SECONDS)
+                    .callTimeout(3, TimeUnit.SECONDS)
                     .build()
                 val req = Request.Builder()
                     .url(url)
@@ -111,6 +111,12 @@ object RemoteConfigManager {
             }
         }
 
+        loadCachedConfig(settings)?.let { return it }
+
+        return ConfigLoadOutcome(RemoteConfig(), "Mặc định (GitHub lỗi)")
+    }
+
+    fun loadCachedConfig(settings: SettingsStore): ConfigLoadOutcome? {
         val cachedRaw = settings.cachedConfigJson
         if (cachedRaw.isNotEmpty()) {
             val parsed = runCatching { parseConfig(cachedRaw) }.getOrNull()
@@ -118,7 +124,6 @@ object RemoteConfigManager {
                 return ConfigLoadOutcome(parsed, "Cache GitHub")
             }
         }
-
-        return ConfigLoadOutcome(RemoteConfig(), "Mặc định (GitHub lỗi)")
+        return null
     }
 }

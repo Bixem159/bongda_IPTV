@@ -221,7 +221,7 @@ class PlayerActivity : AppCompatActivity() {
         }
 
         val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(1500, 12000, 1000, 2000)
+            .setBufferDurationsMs(2500, 15000, 1000, 2000)
             .build()
 
         val exo = ExoPlayer.Builder(this)

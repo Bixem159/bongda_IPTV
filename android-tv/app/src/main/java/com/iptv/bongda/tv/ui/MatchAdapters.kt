@@ -111,10 +111,19 @@ class MatchCardAdapter(
             val ctx = binding.root.context
             binding.tvProvider.text = item.provider
             binding.tvTitle.text = item.title
+            binding.tvLeague.text = item.league
+            binding.tvLeague.visibility = if (item.league.isNotEmpty()) View.VISIBLE else View.GONE
+            binding.tvCenterVs.text = item.scoreText.ifEmpty { "VS" }
+            binding.tvCenterVs.setTextColor(
+                ContextCompat.getColor(
+                    ctx,
+                    if (item.scoreText.isNotEmpty()) R.color.accent_gold else R.color.text_secondary
+                )
+            )
 
             when {
                 item.isLive -> {
-                    binding.tvBadge.text = "• LIVE"
+                    binding.tvBadge.text = if (item.statusLabel.isNotEmpty()) "• LIVE • ${item.statusLabel}" else "• LIVE"
                     binding.tvBadge.background = ContextCompat.getDrawable(ctx, R.drawable.badge_live_bg)
                 }
                 item.type == "highlight" -> {

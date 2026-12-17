@@ -39,7 +39,9 @@ data class FootballItem(
     val startTimeEpochSec: Long,
     val isLive: Boolean,
     val target: String,
-    val directStreams: List<StreamOption> = emptyList()
+    val directStreams: List<StreamOption> = emptyList(),
+    val statusLabel: String = "",
+    val scoreText: String = ""
 ) : Serializable
 
 data class ExtraFeedConfig(
@@ -62,7 +64,7 @@ data class RemoteConfig(
     companion object {
         val DEFAULT_DOMAINS: Map<String, List<String>> = mapOf(
             "socolive" to listOf("https://json.vnres.co"),
-            "xoilac" to listOf("https://xoilacvav.tv", "https://xoilacz.vip"),
+            "xoilac" to listOf("https://xoilacz.vip", "https://xoilacvav.tv"),
             "onplusApi" to listOf("https://tv-web.api.vinasports.com.vn/api/v2/publish/events/"),
             "onplusWeb" to listOf("https://onplus.com.vn"),
             "highlight24" to listOf("https://www.24h.com.vn/video-highlight-c953.html")

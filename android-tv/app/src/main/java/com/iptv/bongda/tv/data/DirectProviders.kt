@@ -5,20 +5,25 @@ import com.iptv.bongda.tv.model.ExtraFeedConfig
 import com.iptv.bongda.tv.model.FootballItem
 import com.iptv.bongda.tv.model.RemoteConfig
 import com.iptv.bongda.tv.model.StreamOption
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.IOException
 import java.net.URL
 import java.net.URLEncoder
-import java.text.SimpleDateFormat
-import java.util.Locale
-import java.util.TimeZone
+import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 
 class DirectProviders(private val client: OkHttpClient) {
 
@@ -26,33 +31,79 @@ class DirectProviders(private val client: OkHttpClient) {
     private var activeSoCoBase = "https://json.vnres.co"
 
     @Volatile
-    private var xoiLacHome = "https://xoilacvav.tv"
+    private var xoiLacHome = "https://xoilacz.vip"
 
     @Volatile
     private var onPlusBuildId: String? = null
 
-    private suspend fun getText(url: String, headers: Map<String, String> = emptyMap()): Pair<String, String> =
-        withContext(Dispatchers.IO) {
-            val reqBuilder = Request.Builder()
-                .url(url)
-                .header("User-Agent", HttpClientProvider.USER_AGENT)
-            headers.forEach { (k, v) -> reqBuilder.header(k, v) }
-            client.newCall(reqBuilder.build()).execute().use { resp ->
-                if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code} for $url")
-                val finalUrl = resp.request.url.toString()
-                val body = resp.body?.string().orEmpty()
-                finalUrl to body
+    private suspend fun getText(
+        url: String,
+        headers: Map<String, String> = emptyMap(),
+        callTimeoutSec: Long = 8L
+    ): Pair<String, String> = suspendCancellableCoroutine { cont ->
+        val reqBuilder = Request.Builder()
+            .url(url)
+            .header("User-Agent", HttpClientProvider.USER_AGENT)
+        headers.forEach { (k, v) -> reqBuilder.header(k, v) }
+        val reqClient = if (callTimeoutSec > 0L) {
+            client.newBuilder().callTimeout(callTimeoutSec, TimeUnit.SECONDS).build()
+        } else {
+            client
+        }
+        val call = reqClient.newCall(reqBuilder.build())
+        cont.invokeOnCancellation { call.cancel() }
+        call.enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                if (cont.isActive) cont.resumeWithException(e)
+            }
+
+            override fun onResponse(call: Call, response: Response) {
+                response.use { resp ->
+                    if (!resp.isSuccessful) {
+                        if (cont.isActive) {
+                            cont.resumeWithException(IllegalStateException("HTTP ${resp.code} for $url"))
+                        }
+                        return
+                    }
+                    val finalUrl = resp.request.url.toString()
+                    val body = resp.body?.string().orEmpty()
+                    if (cont.isActive) cont.resume(finalUrl to body)
+                }
+            }
+        })
+    }
+
+    private suspend fun fetchFirstAvailable(
+        urls: List<String>,
+        callTimeoutSec: Long = 7L
+    ): Pair<String, String> = coroutineScope {
+        val unique = urls.distinct()
+        if (unique.isEmpty()) throw IllegalStateException("No domain available")
+        if (unique.size == 1) return@coroutineScope getText(unique.first(), callTimeoutSec = callTimeoutSec)
+
+        // Race all candidate URLs concurrently; cancel slower ones as soon as the fastest succeeds
+        val ch = Channel<Result<Pair<String, String>>>(unique.size)
+        val jobs = unique.map { u ->
+            launch {
+                val res = runCatching { getText(u, callTimeoutSec = callTimeoutSec) }
+                ch.trySend(res)
             }
         }
-
-    private suspend fun fetchFirstAvailable(urls: List<String>): Pair<String, String> {
-        var lastError: Exception? = null
-        for (u in urls) {
-            try {
-                return getText(u)
-            } catch (e: Exception) {
-                lastError = e
+        var lastError: Throwable? = null
+        try {
+            repeat(unique.size) {
+                val res = ch.receive()
+                res.onSuccess { winner ->
+                    jobs.forEach { it.cancel() }
+                    return@coroutineScope winner
+                }
+                res.onFailure { err ->
+                    lastError = err
+                }
             }
+        } finally {
+            jobs.forEach { it.cancel() }
+            ch.close()
         }
         throw lastError ?: IllegalStateException("No domain available")
     }
@@ -73,8 +124,8 @@ class DirectProviders(private val client: OkHttpClient) {
             if (m.optString("categoryName") != "Bóng đá") continue
             val matchTimeSec = m.optLong("matchTime", 0L) / 1000L
             val isLive = matchTimeSec > 0 && nowSec in matchTimeSec..(matchTimeSec + 7200)
-            val home = m.optString("hostName").trim()
-            val away = m.optString("guestName").trim()
+            val home = XoiLacParser.formatClubName(m.optString("hostName"))
+            val away = XoiLacParser.formatClubName(m.optString("guestName"))
             val title = if (home.isNotEmpty() && away.isNotEmpty()) "$home vs $away" else m.optString("subCateName", "Bóng đá")
             val anchors = m.optJSONArray("anchors") ?: continue
             var firstRoom = ""
@@ -134,67 +185,55 @@ class DirectProviders(private val client: OkHttpClient) {
     }
 
     // --- 2. Xôi Lạc ---
-    suspend fun fetchXoiLac(config: RemoteConfig): List<FootballItem> {
+    suspend fun fetchXoiLac(config: RemoteConfig): List<FootballItem> = coroutineScope {
         val candidates = (config.urlsFor("xoilac") + listOf(xoiLacHome)).distinct()
         val (finalUrl, html) = fetchFirstAvailable(candidates)
         val origin = URL(finalUrl).let { "${it.protocol}://${it.host}" }
         xoiLacHome = origin
 
+        val nowSec = System.currentTimeMillis() / 1000L
         val out = ArrayList<FootballItem>()
         val seen = HashSet<String>()
-        val nowSec = System.currentTimeMillis() / 1000L
-        val anchorRegex = Regex("""<a\b[^>]*href=["']([^"']*/truc-tiep/[^"']+)["'][^>]*>([\s\S]*?)</a>""", RegexOption.IGNORE_CASE)
-        val imgRegex = Regex("""<img\b[^>]*?(?:data-src|src)=["']([^"']+)["'][^>]*>""", RegexOption.IGNORE_CASE)
 
-        for (m in anchorRegex.findAll(html)) {
-            val rawHref = m.groupValues[1]
-            val innerHtml = m.groupValues[2]
-            val fullUrl = if (rawHref.startsWith("http")) rawHref else "$origin${if (rawHref.startsWith("/")) rawHref else "/$rawHref"}"
-            if (!seen.add(fullUrl)) continue
-
-            val text = innerHtml.replace(Regex("<[^>]+>"), " ").replace(Regex("\\s+"), " ").trim()
-            if (text.isEmpty()) continue
-            val imgs = imgRegex.findAll(innerHtml).map { it.groupValues[1] }.toList()
-
-            val slugName = fullUrl
-                .substringAfter("/truc-tiep/", "")
-                .replace(Regex("-luc-\\d+.*$"), "")
-                .replace(Regex("-ngay-\\d+.*$"), "")
-                .replace('-', ' ')
-                .trim()
-
-            val kickoff = extractKickoffEpochSec(fullUrl)
-            if (kickoff > 0 && nowSec > kickoff + 10800) continue
-            val isLive = Regex("live|đang diễn ra|trực tiếp", RegexOption.IGNORE_CASE).containsMatchIn(text) ||
-                (kickoff > 0 && nowSec in kickoff..(kickoff + 7200))
-
-            val vsParts = slugName.split(Regex("\\s+vs\\s+", RegexOption.IGNORE_CASE))
-            val home = if (vsParts.size == 2) vsParts[0].trim() else ""
-            val away = if (vsParts.size == 2) vsParts[1].trim() else ""
-            val title = if (vsParts.size == 2) "$home vs $away" else text.take(80)
-
-            val encoded = Base64.encodeToString(fullUrl.toByteArray(Charsets.UTF_8), Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
-            out.add(
-                FootballItem(
-                    id = "xoilac:$encoded",
-                    provider = "Xôi Lạc",
-                    type = "live",
-                    title = title,
-                    league = "Bóng đá trực tiếp",
-                    commentator = "",
-                    homeTeam = home,
-                    awayTeam = away,
-                    homeLogo = imgs.getOrNull(0).orEmpty(),
-                    awayLogo = imgs.getOrNull(1).orEmpty(),
-                    poster = imgs.getOrNull(0).orEmpty(),
-                    startTimeEpochSec = kickoff,
-                    isLive = isLive,
-                    target = fullUrl
-                )
-            )
-            if (out.size >= 40) break
+        fun appendFromHtml(chunkHtml: String) {
+            for (item in XoiLacParser.parseFootballCards(chunkHtml, origin, nowSec)) {
+                if (seen.add(item.target)) {
+                    out.add(item)
+                }
+            }
         }
-        return out
+
+        appendFromHtml(html)
+
+        // Fetch paginated football matches (load-more pages 2..3) for today & tomorrow without slowing mobile devices
+        val sportTime = XoiLacParser.extractFootballSportTime(html)
+        val ajaxHeaders = mapOf(
+            "Referer" to "$origin/",
+            "X-Requested-With" to "XMLHttpRequest"
+        )
+        val extraHtmls = (2..3).map { page ->
+            async {
+                try {
+                    val query = if (sportTime.isNotEmpty()) "?t=$sportTime" else ""
+                    val url = "$origin/sport/football/load-more/home/page/$page/per/20$query"
+                    val (_, body) = getText(url, ajaxHeaders, callTimeoutSec = 5L)
+                    val json = JSONObject(body)
+                    if (json.optBoolean("success", false)) {
+                        json.optJSONObject("data")?.optString("html").orEmpty()
+                    } else ""
+                } catch (_: Exception) {
+                    ""
+                }
+            }
+        }.awaitAll()
+
+        for (extraHtml in extraHtmls) {
+            if (extraHtml.isNotEmpty()) {
+                appendFromHtml(extraHtml)
+            }
+        }
+
+        out
     }
 
     suspend fun resolveXoiLac(matchUrl: String): List<StreamOption> = coroutineScope {
@@ -416,19 +455,6 @@ class DirectProviders(private val client: OkHttpClient) {
         val end = text.lastIndexOf(')')
         val clean = if (start != -1 && end > start) text.substring(start + 1, end) else text
         return JSONObject(clean)
-    }
-
-    private fun extractKickoffEpochSec(href: String): Long {
-        val m = Regex("""(\d{2})-?(\d{2})-(?:ngay-)?(\d{2})-?(\d{2})-?(\d{4})""").find(href) ?: return 0L
-        return try {
-            val (hh, mm, dd, mo, yyyy) = m.destructured
-            val sdf = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).apply {
-                timeZone = TimeZone.getTimeZone("Asia/Ho_Chi_Minh")
-            }
-            (sdf.parse("$yyyy-$mo-$dd $hh:$mm")?.time ?: 0L) / 1000L
-        } catch (_: Exception) {
-            0L
-        }
     }
 
     private fun decodeEntities(s: String): String = s

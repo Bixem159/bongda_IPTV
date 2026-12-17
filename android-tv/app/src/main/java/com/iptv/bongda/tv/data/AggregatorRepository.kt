@@ -10,21 +10,28 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 import java.net.URLEncoder
 
 class AggregatorRepository(context: Context) {
-    private val client = HttpClientProvider.get(context)
-    private val settings = SettingsStore(context)
+    private val appContext = context.applicationContext
+    private val client = HttpClientProvider.get(appContext)
+    private val settings = SettingsStore(appContext)
     private val direct = DirectProviders(client)
+    private val cacheFile = File(appContext.cacheDir, "feed_cache_v1.json")
 
     @Volatile
     private var lastConfig: RemoteConfig = RemoteConfig()
 
-    suspend fun loadFeed(): FeedResult {
+    suspend fun loadFeed(): FeedResult = loadFeedProgressive {}
+
+    suspend fun loadFeedProgressive(onPartial: suspend (FeedResult) -> Unit): FeedResult {
         val mode = settings.fetchMode
         val backendUrl = settings.backendUrl
 
@@ -38,7 +45,7 @@ class AggregatorRepository(context: Context) {
                 // Fall back to direct providers + GitHub sources.json
             }
         }
-        return loadDirect()
+        return loadDirectProgressive(onPartial)
     }
 
     suspend fun resolveStreams(item: FootballItem): List<StreamOption> {
@@ -108,42 +115,159 @@ class AggregatorRepository(context: Context) {
             }
         }
 
-    private suspend fun loadDirect(): FeedResult = coroutineScope {
+    private suspend fun loadDirectProgressive(onPartial: suspend (FeedResult) -> Unit): FeedResult = coroutineScope {
+        val cached = withContext(Dispatchers.IO) { readFeedCache() }
+        if (cached != null && (cached.matches.isNotEmpty() || cached.highlights.isNotEmpty())) {
+            onPartial(cached.copy(sourceLabel = "Cache • Đang cập nhật…"))
+        }
+
         val outcome = RemoteConfigManager.loadConfig(client, settings)
         val cfg = outcome.config
         lastConfig = cfg
         val disabled = cfg.disabledProviders
 
-        val socoDef = async {
-            if ("socolive" in disabled) emptyList()
+        val mutex = Mutex()
+        val liveMatches = ArrayList<FootballItem>()
+        val liveHighlights = ArrayList<FootballItem>()
+        var hasFreshMatches = false
+        var hasFreshHighlights = false
+
+        suspend fun publishUpdate(newMatches: List<FootballItem> = emptyList(), newHighlights: List<FootballItem> = emptyList()) {
+            if (newMatches.isEmpty() && newHighlights.isEmpty()) return
+            val snapshot = mutex.withLock {
+                if (newMatches.isNotEmpty()) {
+                    liveMatches.addAll(newMatches)
+                    hasFreshMatches = true
+                }
+                if (newHighlights.isNotEmpty()) {
+                    liveHighlights.addAll(newHighlights)
+                    hasFreshHighlights = true
+                }
+                val currentMatches = if (hasFreshMatches) {
+                    liveMatches.sortedWith(
+                        compareByDescending<FootballItem> { it.isLive }
+                            .thenBy { if (it.startTimeEpochSec > 0) it.startTimeEpochSec else Long.MAX_VALUE }
+                    )
+                } else {
+                    cached?.matches.orEmpty()
+                }
+                val currentHighlights = if (hasFreshHighlights) {
+                    liveHighlights.toList()
+                } else {
+                    cached?.highlights.orEmpty()
+                }
+                FeedResult(
+                    matches = currentMatches,
+                    highlights = currentHighlights,
+                    sourceLabel = "${outcome.statusText} • Đang đồng bộ…"
+                )
+            }
+            onPartial(snapshot)
+        }
+
+        val socoJob = async {
+            val items = if ("socolive" in disabled) emptyList()
             else runCatching { direct.fetchSoCoLive(cfg) }.getOrDefault(emptyList())
+            publishUpdate(newMatches = items)
+            items
         }
-        val xoiDef = async {
-            if ("xôi lạc" in disabled || "xoilac" in disabled) emptyList()
+        val xoiJob = async {
+            val items = if ("xôi lạc" in disabled || "xoilac" in disabled) emptyList()
             else runCatching { direct.fetchXoiLac(cfg) }.getOrDefault(emptyList())
+            publishUpdate(newMatches = items)
+            items
         }
-        val onpDef = async {
-            if ("on plus" in disabled || "onplus" in disabled) emptyList()
+        val onpJob = async {
+            val items = if ("on plus" in disabled || "onplus" in disabled) emptyList()
             else runCatching { direct.fetchOnPlusHighlights(cfg) }.getOrDefault(emptyList())
+            publishUpdate(newHighlights = items)
+            items
         }
-        val hlDef = async {
-            if ("highlight 24h" in disabled || "highlight24" in disabled) emptyList()
+        val hlJob = async {
+            val items = if ("highlight 24h" in disabled || "highlight24" in disabled) emptyList()
             else runCatching { direct.fetchHighlight24(cfg) }.getOrDefault(emptyList())
+            publishUpdate(newHighlights = items)
+            items
         }
-        val extraDefs = cfg.extraFeeds.map { feed ->
-            async { runCatching { direct.fetchExtraFeed(feed) }.getOrDefault(emptyList()) }
+        val extraJobs = cfg.extraFeeds.map { feed ->
+            async {
+                val items = runCatching { direct.fetchExtraFeed(feed) }.getOrDefault(emptyList())
+                if (items.isNotEmpty()) {
+                    publishUpdate(
+                        newMatches = items.filter { it.type != "highlight" },
+                        newHighlights = items.filter { it.type == "highlight" }
+                    )
+                }
+                items
+            }
         }
 
-        val extraItems = extraDefs.awaitAll().flatten()
-        val extraMatches = extraItems.filter { it.type != "highlight" }
-        val extraHighlights = extraItems.filter { it.type == "highlight" }
-
-        val matches = (socoDef.await() + xoiDef.await() + extraMatches).sortedWith(
+        val extraItems = extraJobs.awaitAll().flatten()
+        val finalMatches = (socoJob.await() + xoiJob.await() + extraItems.filter { it.type != "highlight" }).sortedWith(
             compareByDescending<FootballItem> { it.isLive }
                 .thenBy { if (it.startTimeEpochSec > 0) it.startTimeEpochSec else Long.MAX_VALUE }
         )
-        val highlights = onpDef.await() + hlDef.await() + extraHighlights
-        FeedResult(matches, highlights, "${outcome.statusText} • DoH 1.1.1.1")
+        val finalHighlights = onpJob.await() + hlJob.await() + extraItems.filter { it.type == "highlight" }
+
+        val finalResult = if (!hasFreshMatches && !hasFreshHighlights && cached != null) {
+            cached.copy(sourceLabel = "Cache (offline)")
+        } else {
+            val res = FeedResult(finalMatches, finalHighlights, "${outcome.statusText} • DoH thông minh")
+            withContext(Dispatchers.IO) { writeFeedCache(res) }
+            res
+        }
+        finalResult
+    }
+
+    private fun readFeedCache(): FeedResult? {
+        return try {
+            if (!cacheFile.exists()) return null
+            val json = JSONObject(cacheFile.readText(Charsets.UTF_8))
+            val matches = parseItems(json.optJSONArray("matches"))
+            val highlights = parseItems(json.optJSONArray("highlights"))
+            if (matches.isEmpty() && highlights.isEmpty()) null
+            else FeedResult(matches, highlights, json.optString("sourceLabel", "Cache"))
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun writeFeedCache(feed: FeedResult) {
+        try {
+            if (feed.matches.isEmpty() && feed.highlights.isEmpty()) return
+            val root = JSONObject().apply {
+                put("sourceLabel", feed.sourceLabel)
+                put("matches", serializeItems(feed.matches))
+                put("highlights", serializeItems(feed.highlights))
+            }
+            cacheFile.writeText(root.toString(), Charsets.UTF_8)
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun serializeItems(list: List<FootballItem>): JSONArray {
+        val arr = JSONArray()
+        for (item in list) {
+            arr.put(JSONObject().apply {
+                put("id", item.id)
+                put("provider", item.provider)
+                put("type", item.type)
+                put("title", item.title)
+                put("league", item.league)
+                put("commentator", item.commentator)
+                put("homeTeam", item.homeTeam)
+                put("awayTeam", item.awayTeam)
+                put("homeLogo", item.homeLogo)
+                put("awayLogo", item.awayLogo)
+                put("poster", item.poster)
+                put("startTimeEpochSec", item.startTimeEpochSec)
+                put("isLive", item.isLive)
+                put("target", item.target)
+                put("statusLabel", item.statusLabel)
+                put("scoreText", item.scoreText)
+            })
+        }
+        return arr
     }
 
     private fun parseItems(arr: JSONArray?): List<FootballItem> {
@@ -166,7 +290,9 @@ class AggregatorRepository(context: Context) {
                     poster = o.optString("poster"),
                     startTimeEpochSec = o.optLong("startTimeEpochSec", 0L),
                     isLive = o.optBoolean("isLive", false),
-                    target = o.optString("target")
+                    target = o.optString("target"),
+                    statusLabel = o.optString("statusLabel"),
+                    scoreText = o.optString("scoreText")
                 )
             )
         }
