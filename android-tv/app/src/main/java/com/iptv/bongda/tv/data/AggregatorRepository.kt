@@ -5,7 +5,9 @@ import com.iptv.bongda.tv.model.AltSourceTarget
 import com.iptv.bongda.tv.model.FeedResult
 import com.iptv.bongda.tv.model.FetchMode
 import com.iptv.bongda.tv.model.FootballItem
+import com.iptv.bongda.tv.model.ProviderSourceRef
 import com.iptv.bongda.tv.model.RemoteConfig
+import com.iptv.bongda.tv.model.SportType
 import com.iptv.bongda.tv.model.StreamOption
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -59,15 +61,32 @@ class AggregatorRepository(context: Context) {
     }
 
     suspend fun resolveStreams(item: FootballItem): List<StreamOption> {
-        if (item.directStreams.isNotEmpty()) {
-            return item.directStreams
+        val source = item.effectiveSources.first()
+        return resolveStreamsForSource(source, item)
+    }
+
+    suspend fun resolveStreamsForSource(
+        source: ProviderSourceRef,
+        parentItem: FootballItem
+    ): List<StreamOption> {
+        if (source.directStreams.isNotEmpty()) {
+            return source.directStreams
         }
+
+        val proxyItem = parentItem.copy(
+            id = source.id,
+            provider = source.provider,
+            target = source.target,
+            commentator = source.commentator.ifEmpty { parentItem.commentator },
+            directStreams = source.directStreams,
+            altTargets = source.altTargets
+        )
 
         val mode = settings.fetchMode
         val backendUrl = settings.backendUrl
         if (mode != FetchMode.DIRECT && backendUrl.isNotEmpty()) {
             try {
-                val streams = resolveFromBackend(backendUrl, item)
+                val streams = resolveFromBackend(backendUrl, proxyItem)
                 if (streams.isNotEmpty()) return streams
             } catch (_: Exception) {
                 if (mode == FetchMode.BACKEND) throw IllegalStateException("Backend lỗi hoặc không kết nối được")
@@ -75,12 +94,15 @@ class AggregatorRepository(context: Context) {
         }
 
         val cfg = lastConfig
-        val prefix = item.id.substringBefore(":")
+        val prefix = proxyItem.id.substringBefore(":")
         return when (prefix) {
-            "socolive" -> direct.resolveSoCoLive(item, cfg)
-            "xoilac" -> direct.resolveXoiLac(item)
-            "onplus" -> direct.resolveOnPlus(item.target, cfg)
-            "hl24" -> direct.resolveHighlight24(item.target)
+            "socolive" -> direct.resolveSoCoLive(proxyItem, cfg)
+            "xoilac" -> direct.resolveXoiLac(proxyItem)
+            "vsc" -> direct.resolveVsc(proxyItem)
+            "colatv" -> direct.resolveCoLaTv(proxyItem)
+            "kp" -> direct.resolveMultiFeed(proxyItem, cfg)
+            "onplus" -> direct.resolveOnPlus(proxyItem.target, cfg)
+            "hl24" -> direct.resolveHighlight24(proxyItem.target)
             else -> emptyList()
         }
     }
@@ -154,8 +176,9 @@ class AggregatorRepository(context: Context) {
                     hasFreshHighlights = true
                 }
                 val currentMatches = if (hasFreshMatches) {
-                    liveMatches.sortedWith(
+                    MatchMerger.merge(liveMatches).sortedWith(
                         compareByDescending<FootballItem> { it.isLive }
+                            .thenByDescending { it.sourceCount }
                             .then(MATCH_TIME_ASC_COMPARATOR)
                     )
                 } else {
@@ -187,6 +210,24 @@ class AggregatorRepository(context: Context) {
             publishUpdate(newMatches = items)
             items
         }
+        val vscJob = async {
+            val items = if ("vsc" in disabled) emptyList()
+            else runCatching { direct.fetchVsc(cfg) }.getOrDefault(emptyList())
+            publishUpdate(newMatches = items)
+            items
+        }
+        val colaJob = async {
+            val items = if ("colatv" in disabled || "cola tv" in disabled) emptyList()
+            else runCatching { direct.fetchCoLaTv(cfg) }.getOrDefault(emptyList())
+            publishUpdate(newMatches = items)
+            items
+        }
+        val multiFeedJob = async {
+            val items = if ("multifeed" in disabled) emptyList()
+            else runCatching { direct.fetchMultiFeed(cfg) }.getOrDefault(emptyList())
+            publishUpdate(newMatches = items)
+            items
+        }
         val onpJob = async {
             val items = if ("on plus" in disabled || "onplus" in disabled) emptyList()
             else runCatching { direct.fetchOnPlusHighlights(cfg) }.getOrDefault(emptyList())
@@ -213,8 +254,11 @@ class AggregatorRepository(context: Context) {
         }
 
         val extraItems = extraJobs.awaitAll().flatten()
-        val finalMatches = (socoJob.await() + xoiJob.await() + extraItems.filter { it.type != "highlight" }).sortedWith(
+        val rawMatches = socoJob.await() + xoiJob.await() + vscJob.await() + colaJob.await() +
+            multiFeedJob.await() + extraItems.filter { it.type != "highlight" }
+        val finalMatches = MatchMerger.merge(rawMatches).sortedWith(
             compareByDescending<FootballItem> { it.isLive }
+                .thenByDescending { it.sourceCount }
                 .then(MATCH_TIME_ASC_COMPARATOR)
         )
         val finalHighlights = onpJob.await() + hlJob.await() + extraItems.filter { it.type == "highlight" }
@@ -275,6 +319,7 @@ class AggregatorRepository(context: Context) {
                 put("target", item.target)
                 put("statusLabel", item.statusLabel)
                 put("scoreText", item.scoreText)
+                put("sport", item.sport)
                 if (item.altTargets.isNotEmpty()) {
                     val altArr = JSONArray()
                     for (a in item.altTargets) {
@@ -284,6 +329,28 @@ class AggregatorRepository(context: Context) {
                         })
                     }
                     put("altTargets", altArr)
+                }
+                if (item.mergedSources.isNotEmpty()) {
+                    val srcArr = JSONArray()
+                    for (src in item.mergedSources) {
+                        srcArr.put(JSONObject().apply {
+                            put("id", src.id)
+                            put("provider", src.provider)
+                            put("target", src.target)
+                            put("commentator", src.commentator)
+                            if (src.altTargets.isNotEmpty()) {
+                                val altArr = JSONArray()
+                                for (a in src.altTargets) {
+                                    altArr.put(JSONObject().apply {
+                                        put("label", a.label)
+                                        put("target", a.target)
+                                    })
+                                }
+                                put("altTargets", altArr)
+                            }
+                        })
+                    }
+                    put("mergedSources", srcArr)
                 }
             })
         }
@@ -306,6 +373,34 @@ class AggregatorRepository(context: Context) {
                     }
                 }
             }
+            val mergedSrcList = ArrayList<ProviderSourceRef>()
+            val srcArr = o.optJSONArray("mergedSources")
+            if (srcArr != null) {
+                for (j in 0 until srcArr.length()) {
+                    val so = srcArr.optJSONObject(j) ?: continue
+                    val sid = so.optString("id")
+                    val starget = so.optString("target")
+                    if (sid.isEmpty() && starget.isEmpty()) continue
+                    val sAlt = ArrayList<AltSourceTarget>()
+                    val sAltArr = so.optJSONArray("altTargets")
+                    if (sAltArr != null) {
+                        for (k in 0 until sAltArr.length()) {
+                            val ao = sAltArr.optJSONObject(k) ?: continue
+                            val t = ao.optString("target")
+                            if (t.isNotEmpty()) sAlt.add(AltSourceTarget(ao.optString("label"), t))
+                        }
+                    }
+                    mergedSrcList.add(
+                        ProviderSourceRef(
+                            id = sid,
+                            provider = so.optString("provider"),
+                            target = starget,
+                            commentator = so.optString("commentator"),
+                            altTargets = sAlt
+                        )
+                    )
+                }
+            }
             out.add(
                 FootballItem(
                     id = o.optString("id"),
@@ -324,7 +419,9 @@ class AggregatorRepository(context: Context) {
                     target = o.optString("target"),
                     statusLabel = o.optString("statusLabel"),
                     scoreText = o.optString("scoreText"),
-                    altTargets = altList
+                    altTargets = altList,
+                    sport = o.optString("sport", SportType.FOOTBALL.id),
+                    mergedSources = mergedSrcList
                 )
             )
         }

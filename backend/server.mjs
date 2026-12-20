@@ -6,6 +6,8 @@ import * as socolive from './providers/socolive.mjs';
 import * as xoilac from './providers/xoilac.mjs';
 import * as onplus from './providers/onplus.mjs';
 import * as highlight24 from './providers/highlight24.mjs';
+import * as vsc from './providers/vsc.mjs';
+import * as colatv from './providers/colatv.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 8787);
@@ -18,6 +20,8 @@ const PROVIDER_MAP = {
   xoilac,
   onplus,
   hl24: highlight24,
+  vsc,
+  colatv,
 };
 
 export async function buildFeed({ resolveM3uStreams = false } = {}) {
@@ -27,6 +31,8 @@ export async function buildFeed({ resolveM3uStreams = false } = {}) {
     { name: 'Xôi Lạc', fn: () => xoilac.fetchMatches() },
     { name: 'ON Plus', fn: () => onplus.fetchHighlights() },
     { name: 'HighLight 24h', fn: () => highlight24.fetchHighlights() },
+    { name: 'VSC', fn: () => vsc.fetchMatches() },
+    { name: 'CoLaTv', fn: () => colatv.fetchMatches() },
   ];
 
   const settled = await Promise.allSettled(tasks.map((t) => t.fn()));

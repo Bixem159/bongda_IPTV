@@ -1,6 +1,7 @@
 package com.iptv.bongda.tv.data
 
 import com.iptv.bongda.tv.model.FootballItem
+import com.iptv.bongda.tv.model.SportType
 import com.iptv.bongda.tv.model.StreamOption
 import org.json.JSONArray
 import org.json.JSONObject
@@ -53,6 +54,8 @@ object ExtraFeedParser {
                 }
                 if (streamUrl.isNotEmpty()) {
                     val isHighlight = group.contains("highlight", ignoreCase = true)
+                    val detectedSport = MatchMerger.detectSportFromText("$group $title")
+                        .takeIf { it != SportType.OTHER.id } ?: SportType.FOOTBALL.id
                     val streamOpt = StreamOption(
                         label = detectStreamType(streamUrl).uppercase(),
                         url = streamUrl,
@@ -75,7 +78,8 @@ object ExtraFeedParser {
                             startTimeEpochSec = 0L,
                             isLive = !isHighlight,
                             target = streamUrl,
-                            directStreams = listOf(streamOpt)
+                            directStreams = listOf(streamOpt),
+                            sport = detectedSport
                         )
                     )
                 }
@@ -116,13 +120,22 @@ object ExtraFeedParser {
             val target = o.optString("target").ifEmpty { fallbackUrl }
             if (finalStreams.isEmpty() && target.isEmpty()) continue
 
+            val explicitSport = o.optString("sport").trim()
+            val league = o.optString("league", feedName)
+            val title = o.optString("title", "Trận đấu")
+            val sport = if (explicitSport.isNotEmpty()) {
+                SportType.fromId(explicitSport).id
+            } else {
+                MatchMerger.detectSportFromText("$league $title")
+                    .takeIf { it != SportType.OTHER.id } ?: SportType.FOOTBALL.id
+            }
             out.add(
                 FootballItem(
                     id = o.optString("id").ifEmpty { "extra:${feedName.hashCode()}:$i" },
                     provider = o.optString("provider").ifEmpty { feedName },
                     type = o.optString("type", "live"),
-                    title = o.optString("title", "Trận đấu"),
-                    league = o.optString("league", feedName),
+                    title = title,
+                    league = league,
                     commentator = o.optString("commentator"),
                     homeTeam = o.optString("homeTeam"),
                     awayTeam = o.optString("awayTeam"),
@@ -132,7 +145,8 @@ object ExtraFeedParser {
                     startTimeEpochSec = o.optLong("startTimeEpochSec", 0L),
                     isLive = o.optBoolean("isLive", false),
                     target = target,
-                    directStreams = finalStreams
+                    directStreams = finalStreams,
+                    sport = sport
                 )
             )
         }

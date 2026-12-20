@@ -45,40 +45,40 @@
             android:textSize="13sp" />
 
         <Button
-            android:id="@+id/btnFilterAll"
+            android:id="@+id/btnTabFootball"
             android:layout_width="wrap_content"
             android:layout_height="34dp"
             android:layout_marginEnd="6dp"
             android:background="@drawable/pill_btn_selector"
             android:focusable="true"
             android:paddingHorizontal="14dp"
-            android:text="@string/btn_filter_all"
+            android:text="@string/btn_tab_football"
             android:textAllCaps="false"
             android:textColor="@color/text_primary"
             android:textSize="13sp" />
 
         <Button
-            android:id="@+id/btnFilterLive"
+            android:id="@+id/btnTabOtherSports"
             android:layout_width="wrap_content"
             android:layout_height="34dp"
             android:layout_marginEnd="6dp"
             android:background="@drawable/pill_btn_selector"
             android:focusable="true"
             android:paddingHorizontal="14dp"
-            android:text="@string/btn_filter_live"
+            android:text="@string/btn_tab_other_sports"
             android:textAllCaps="false"
             android:textColor="@color/text_primary"
             android:textSize="13sp" />
 
         <Button
-            android:id="@+id/btnFilterHighlight"
+            android:id="@+id/btnTabHighlight"
             android:layout_width="wrap_content"
             android:layout_height="34dp"
             android:layout_marginEnd="6dp"
             android:background="@drawable/pill_btn_selector"
             android:focusable="true"
             android:paddingHorizontal="14dp"
-            android:text="@string/btn_filter_highlight"
+            android:text="@string/btn_tab_highlight"
             android:textAllCaps="false"
             android:textColor="@color/text_primary"
             android:textSize="13sp" />
@@ -205,6 +205,8 @@
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginStart="10dp"
+                    android:ellipsize="end"
+                    android:singleLine="true"
                     android:textColor="@color/accent_gold"
                     android:textSize="13sp"
                     android:textStyle="bold" />
@@ -232,6 +234,23 @@
                 android:textSize="13sp" />
         </LinearLayout>
     </LinearLayout>
+
+    <!-- Dynamic Sub-Filter Chips (Football time filter / Other sports selector) -->
+    <HorizontalScrollView
+        android:id="@+id/subFilterScroll"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginBottom="10dp"
+        android:scrollbars="none"
+        android:visibility="gone">
+
+        <LinearLayout
+            android:id="@+id/subFilterBar"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal" />
+    </HorizontalScrollView>
 
     <FrameLayout
         android:layout_width="match_parent"

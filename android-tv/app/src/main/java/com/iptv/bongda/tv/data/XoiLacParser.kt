@@ -2,6 +2,7 @@ package com.iptv.bongda.tv.data
 
 import com.iptv.bongda.tv.model.AltSourceTarget
 import com.iptv.bongda.tv.model.FootballItem
+import com.iptv.bongda.tv.model.SportType
 import java.text.SimpleDateFormat
 import java.util.Base64
 import java.util.Locale
@@ -73,17 +74,56 @@ object XoiLacParser {
         origin: String,
         nowSec: Long = System.currentTimeMillis() / 1000L,
         maxFutureSec: Long = 48L * 3600L
+    ): List<FootballItem> = parseCards(html, origin, nowSec, maxFutureSec, footballOnly = true)
+
+    fun parseAllCards(
+        html: String,
+        origin: String,
+        nowSec: Long = System.currentTimeMillis() / 1000L,
+        maxFutureSec: Long = 48L * 3600L
+    ): List<FootballItem> = parseCards(html, origin, nowSec, maxFutureSec, footballOnly = false)
+
+    private fun detectCardSport(tagHeader: String): String? {
+        val sportAttr = SPORT_REGEX.find(tagHeader)?.groupValues?.get(1).orEmpty().lowercase(Locale.ROOT)
+        if (sportAttr.isNotEmpty()) {
+            return when {
+                sportAttr == "football" || sportAttr == "soccer" -> SportType.FOOTBALL.id
+                sportAttr == "basketball" -> SportType.BASKETBALL.id
+                sportAttr == "volleyball" -> SportType.VOLLEYBALL.id
+                sportAttr == "tennis" -> SportType.TENNIS.id
+                sportAttr.contains("esport") || sportAttr in setOf("lol", "dota2", "dota", "csgo", "cs2", "valorant") ->
+                    SportType.ESPORTS.id
+                else -> null
+            }
+        }
+        val lowerHeader = tagHeader.lowercase(Locale.ROOT)
+        return when {
+            lowerHeader.contains("match-football-item") -> SportType.FOOTBALL.id
+            lowerHeader.contains("match-basketball-item") -> SportType.BASKETBALL.id
+            lowerHeader.contains("match-volleyball-item") -> SportType.VOLLEYBALL.id
+            lowerHeader.contains("match-tennis-item") -> SportType.TENNIS.id
+            lowerHeader.contains("match-esport") -> SportType.ESPORTS.id
+            else -> null
+        }
+    }
+
+    private fun parseCards(
+        html: String,
+        origin: String,
+        nowSec: Long,
+        maxFutureSec: Long,
+        footballOnly: Boolean
     ): List<FootballItem> {
         val out = ArrayList<FootballItem>()
         val seen = HashSet<String>()
 
         for (rawChunk in ITEM_SPLIT_REGEX.split(html).drop(1)) {
             val tagHeader = rawChunk.substringBefore('>', "")
-            if (!tagHeader.contains("match-football-item", ignoreCase = true)) continue
+            val sport = detectCardSport(tagHeader) ?: continue
+            if (footballOnly && sport != SportType.FOOTBALL.id) continue
+            if (footballOnly && !tagHeader.contains("match-football-item", ignoreCase = true)) continue
             val boundaryMatch = END_BOUNDARY_REGEX.find(rawChunk)
             val block = if (boundaryMatch != null) rawChunk.substring(0, boundaryMatch.range.first) else rawChunk
-            val sportAttr = SPORT_REGEX.find(tagHeader)?.groupValues?.get(1).orEmpty()
-            if (sportAttr.isNotEmpty() && !sportAttr.equals("football", ignoreCase = true)) continue
 
             val rawHref = HREF_REGEX.find(block)?.groupValues?.get(1) ?: continue
             val fullUrl = when {
@@ -113,9 +153,10 @@ object XoiLacParser {
             val isLive = (statusCode in 2..7) ||
                 (kickoff > 0L && nowSec in kickoff..(kickoff + 6900L))
 
+            val sportLabel = SportType.fromId(sport).label
             val rawLeague = cleanText(LEAGUE_REGEX.find(block)?.groupValues?.get(1).orEmpty())
                 .ifEmpty { cleanText(LEAGUE_ATTR_REGEX.find(block)?.groupValues?.get(1).orEmpty()) }
-            val league = rawLeague.ifEmpty { "Bóng đá" }
+            val league = rawLeague.ifEmpty { sportLabel }
 
             var home = cleanText(HOME_NAME_REGEX.find(block)?.groupValues?.get(1).orEmpty())
             var away = cleanText(AWAY_NAME_REGEX.find(block)?.groupValues?.get(1).orEmpty())
@@ -180,7 +221,8 @@ object XoiLacParser {
                     isLive = isLive,
                     target = fullUrl,
                     statusLabel = statusLabel,
-                    altTargets = blvPairs
+                    altTargets = blvPairs,
+                    sport = sport
                 )
             )
         }

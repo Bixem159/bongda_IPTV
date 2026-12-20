@@ -1,23 +1,58 @@
 import { DEFAULT_UA, fetchText } from '../lib/http.mjs';
 
-const HIGHLIGHT_URL = 'https://www.24h.com.vn/video-highlight-c953.html';
 const BASE = 'https://www.24h.com.vn';
+const HIGHLIGHT_URLS = [
+  'https://www.24h.com.vn/video-highlight-c953.html',
+  'https://www.24h.com.vn/video-bong-da-hot-c508.html',
+];
 
 function decodeHtmlEntities(s) {
   return (s || '')
     .replace(/&amp;/g, '&')
     .replace(/&quot;/g, '"')
-    .replace(/&#039;/g, "'")
+    .replace(/&#0?39;/g, "'")
     .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>');
+    .replace(/&gt;/g, '>')
+    .replace(/&nbsp;/g, ' ');
 }
 
-export async function fetchHighlights() {
-  const res = await fetchText(HIGHLIGHT_URL, { timeoutMs: 8000 });
-  const html = res.text;
+function stripTags(s) {
+  return (s || '')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function pickImage(art) {
+  for (const re of [
+    /<img\b[^>]*\bdata-original=["']([^"']+)["']/i,
+    /<img\b[^>]*\bdata-src=["']([^"']+)["']/i,
+    /<img\b[^>]*\bsrc=["']([^"']+)["']/i,
+  ]) {
+    const m = art.match(re);
+    if (m && m[1] && !m[1].startsWith('data:')) return decodeHtmlEntities(m[1]);
+  }
+  return '';
+}
+
+function pickRawTitle(art, linkMatch) {
+  const candidates = [];
+  const h3 = art.match(/<h3[^>]*>([\s\S]*?)<\/h3>/i);
+  if (h3) candidates.push(stripTags(h3[1]));
+  const alt = art.match(/<img\b[^>]*\balt=["']([^"']+)["']/i);
+  if (alt) candidates.push(decodeHtmlEntities(alt[1]));
+  const titleAttr = art.match(/\btitle=["']([^"']+)["']/i);
+  if (titleAttr) candidates.push(decodeHtmlEntities(titleAttr[1]));
+  if (linkMatch) {
+    const linkText = stripTags(linkMatch[2].replace(/<img\b[^>]*>/gi, ' '));
+    if (linkText) candidates.push(decodeHtmlEntities(linkText));
+  }
+  return candidates.map((s) => stripTags(s)).find((s) => s.length > 3) || 'Highlight Bóng đá';
+}
+
+export function parseHighlightsFromHtml(html) {
   const results = [];
   const seen = new Set();
-
   const cardRegex = /<article\b[\s\S]*?<\/article>/gi;
   const articles = html.match(cardRegex) || [];
   for (const art of articles) {
@@ -27,18 +62,17 @@ export async function fetchHighlights() {
     if (seen.has(href)) continue;
     seen.add(href);
 
-    let rawTitle = decodeHtmlEntities(linkMatch[2].replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim());
-    if (!rawTitle) {
-      const titleAttr = art.match(/title=["']([^"']+)["']/i);
-      rawTitle = titleAttr ? decodeHtmlEntities(titleAttr[1]) : 'Highlight Bóng đá';
-    }
+    let rawTitle = pickRawTitle(art, linkMatch);
     rawTitle = rawTitle.replace(/^Video bóng đá\s*/i, '').trim();
     const paren = rawTitle.match(/^(.*?)\s*\(([^)]+)\)$/);
-    const title = paren ? paren[1].trim() : rawTitle;
-    const league = paren ? paren[2].trim() : 'Highlight 24h';
+    const title = (paren ? paren[1].trim() : rawTitle) || 'Highlight Bóng đá';
+    const league = (paren ? paren[2].trim() : '') || 'Highlight 24h';
+    const poster = pickImage(art);
 
-    const imgMatch = art.match(/<img\b[^>]*?(?:data-original|data-src|src)=["']([^"']+)["']/i);
-    const poster = imgMatch ? imgMatch[1] : '';
+    const matchPart = title.split(':')[0].trim();
+    const teams = matchPart.split(/\s+-\s+/).map((s) => s.trim()).filter(Boolean);
+    const homeTeam = teams.length >= 2 ? teams[0] : '';
+    const awayTeam = teams.length >= 2 ? teams[1] : '';
 
     results.push({
       id: `hl24:${Buffer.from(href).toString('base64url')}`,
@@ -47,8 +81,8 @@ export async function fetchHighlights() {
       title,
       league,
       commentator: '',
-      homeTeam: '',
-      awayTeam: '',
+      homeTeam,
+      awayTeam,
       homeLogo: '',
       awayLogo: '',
       poster,
@@ -61,10 +95,29 @@ export async function fetchHighlights() {
   return results;
 }
 
+export async function fetchHighlights() {
+  let lastError = null;
+  for (const url of HIGHLIGHT_URLS) {
+    try {
+      const res = await fetchText(url, {
+        headers: { 'User-Agent': DEFAULT_UA },
+        timeoutMs: 15000,
+      });
+      if (res.status < 200 || res.status >= 300) continue;
+      const items = parseHighlightsFromHtml(res.text);
+      if (items.length) return items;
+    } catch (err) {
+      lastError = err;
+    }
+  }
+  if (lastError) throw lastError;
+  return [];
+}
+
 export async function resolveStreams(articleUrl) {
   const res = await fetchText(articleUrl, {
     headers: { Referer: BASE },
-    timeoutMs: 8000,
+    timeoutMs: 10000,
   });
   const html = res.text;
   const headers = { 'User-Agent': DEFAULT_UA, Referer: BASE };

@@ -11,8 +11,8 @@ android {
         applicationId = "com.iptv.bongda.tv"
         minSdk = 26
         targetSdk = 35
-        versionCode = 7
-        versionName = "1.1.5"
+        versionCode = 19
+        versionName = "1.3.1"
     }
 
     buildTypes {

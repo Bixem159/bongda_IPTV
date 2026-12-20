@@ -5,6 +5,7 @@ import com.iptv.bongda.tv.model.AltSourceTarget
 import com.iptv.bongda.tv.model.ExtraFeedConfig
 import com.iptv.bongda.tv.model.FootballItem
 import com.iptv.bongda.tv.model.RemoteConfig
+import com.iptv.bongda.tv.model.SportType
 import com.iptv.bongda.tv.model.StreamOption
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -33,6 +34,12 @@ class DirectProviders(private val client: OkHttpClient) {
 
     @Volatile
     private var xoiLacHome = "https://xoilacz.vip"
+
+    @Volatile
+    private var vscHome = "https://vsc9.vip"
+
+    @Volatile
+    private var coLaTvBase = "https://api.colatv88xd.cc"
 
     @Volatile
     private var onPlusBuildId: String? = null
@@ -122,12 +129,15 @@ class DirectProviders(private val client: OkHttpClient) {
 
         for (i in 0 until matches.length()) {
             val m = matches.optJSONObject(i) ?: continue
-            if (m.optString("categoryName") != "Bóng đá") continue
+            val category = m.optString("categoryName").trim()
+            val sport = MatchMerger.detectSportFromText(category)
+            if (sport == SportType.OTHER.id) continue
+            val sportLabel = SportType.fromId(sport).label
             val matchTimeSec = m.optLong("matchTime", 0L) / 1000L
             val isLive = matchTimeSec > 0 && nowSec in matchTimeSec..(matchTimeSec + 7200)
             val home = XoiLacParser.formatClubName(m.optString("hostName"))
             val away = XoiLacParser.formatClubName(m.optString("guestName"))
-            val title = if (home.isNotEmpty() && away.isNotEmpty()) "$home vs $away" else m.optString("subCateName", "Bóng đá")
+            val title = if (home.isNotEmpty() && away.isNotEmpty()) "$home vs $away" else m.optString("subCateName", sportLabel)
             val anchors = m.optJSONArray("anchors") ?: continue
             val anchorTargets = ArrayList<AltSourceTarget>()
             val blvNames = ArrayList<String>()
@@ -154,7 +164,7 @@ class DirectProviders(private val client: OkHttpClient) {
                     provider = "SoCoLive",
                     type = "live",
                     title = title,
-                    league = m.optString("subCateName", "Bóng đá"),
+                    league = m.optString("subCateName", sportLabel),
                     commentator = blvSummary,
                     homeTeam = home,
                     awayTeam = away,
@@ -164,7 +174,8 @@ class DirectProviders(private val client: OkHttpClient) {
                     startTimeEpochSec = matchTimeSec,
                     isLive = isLive,
                     target = firstRoom,
-                    altTargets = anchorTargets
+                    altTargets = anchorTargets,
+                    sport = sport
                 )
             )
         }
@@ -236,7 +247,7 @@ class DirectProviders(private val client: OkHttpClient) {
         val seen = HashSet<String>()
 
         fun appendFromHtml(chunkHtml: String) {
-            val parsed = XoiLacParser.parseFootballCards(chunkHtml, origin, nowSec)
+            val parsed = XoiLacParser.parseAllCards(chunkHtml, origin, nowSec)
             android.util.Log.d("BongDaTV", "XoiLac chunk len=${chunkHtml.length} parsed=${parsed.size} firstLeague=${parsed.firstOrNull()?.league}")
             for (item in parsed) {
                 if (seen.add(item.target)) {
@@ -301,7 +312,10 @@ class DirectProviders(private val client: OkHttpClient) {
     private suspend fun resolveXoiLacSinglePage(matchUrl: String, prefix: String): List<StreamOption> = coroutineScope {
         val (finalUrl, html) = getText(matchUrl, mapOf("Referer" to xoiLacHome))
         val origin = URL(finalUrl).let { "${it.protocol}://${it.host}" }
-        val headers = mapOf("User-Agent" to HttpClientProvider.USER_AGENT, "Referer" to "$origin/")
+        val ajaxHeaders = mapOf("User-Agent" to HttpClientProvider.USER_AGENT, "Referer" to "$origin/")
+        // Match pages are only used to discover streams; the stream CDN rejects the
+        // match-page origin as Referer (HTTP 403), so fallback streams send no Referer.
+        val fallbackHeaders = mapOf("User-Agent" to HttpClientProvider.USER_AGENT)
         val streams = ArrayList<StreamOption>()
 
         val listMatch = Regex("""var\s+list_stream\s*=\s*(\[[\s\S]*?\]);""").find(html)
@@ -321,9 +335,18 @@ class DirectProviders(private val client: OkHttpClient) {
                 val resolved = ajaxUrls.take(4).mapIndexed { idx, ajaxUrl ->
                     async {
                         try {
-                            val (_, body) = getText(ajaxUrl, headers)
+                            // Player iframe lives on the ajax host (e.g. xlz.domainkqt.cc); its CDN
+                            // only accepts that origin as Referer.
+                            val streamHeaders = mapOf(
+                                "User-Agent" to HttpClientProvider.USER_AGENT,
+                                "Referer" to URL(ajaxUrl).let { "${it.protocol}://${it.host}/" }
+                            )
+                            val (_, body) = getText(ajaxUrl, ajaxHeaders)
+                            val urlStreamVar = Regex("""var\s+urlStream\s*=\s*["']([^"']+)["']""")
+                                .find(body)?.groupValues?.get(1)?.replace("\\/", "/").orEmpty()
                             val streamMatch = Regex("""https?://[^\s"'\\<>]+\.(?:m3u8|flv)[^\s"'\\<>]*""", RegexOption.IGNORE_CASE).find(body)
-                            val streamUrl = streamMatch?.value?.replace("\\/", "/")
+                            val streamUrl = urlStreamVar.takeIf { it.startsWith("http") }
+                                ?: streamMatch?.value?.replace("\\/", "/")
                                 ?: run {
                                     val j = JSONObject(body)
                                     listOf(
@@ -339,7 +362,7 @@ class DirectProviders(private val client: OkHttpClient) {
                                     label = "${prefix}Server ${idx + 1}",
                                     url = streamUrl,
                                     type = if (streamUrl.contains(".flv", true)) "flv" else "hls",
-                                    headers = headers
+                                    headers = streamHeaders
                                 )
                             } else null
                         } catch (_: Exception) {
@@ -356,13 +379,45 @@ class DirectProviders(private val client: OkHttpClient) {
             val direct = Regex("""https?://[^\s"'\\<>]+\.(?:m3u8|flv)[^\s"'\\<>]*""", RegexOption.IGNORE_CASE)
                 .findAll(html).map { it.value.replace("\\/", "/") }.distinct().take(4).toList()
             direct.forEachIndexed { i, u ->
-                streams.add(StreamOption("${prefix}HLS ${i + 1}", u, if (u.contains(".flv", true)) "flv" else "hls", headers))
+                streams.add(StreamOption("${prefix}Server ${i + 1}", u, if (u.contains(".flv", true)) "flv" else "hls", fallbackHeaders))
             }
         }
         streams
     }
 
-    // --- 3. ON Plus Football Highlights ---
+    // --- 3. VSC ---
+    suspend fun fetchVsc(config: RemoteConfig): List<FootballItem> {
+        val candidates = (config.urlsFor("vsc") + listOf(vscHome)).distinct()
+        val (finalUrl, html) = fetchFirstAvailable(candidates, callTimeoutSec = 12L)
+        vscHome = URL(finalUrl).let { "${it.protocol}://${it.host}" }
+        return VscParser.parseMatches(html)
+    }
+
+    suspend fun resolveVsc(item: FootballItem): List<StreamOption> {
+        if (item.directStreams.isNotEmpty()) return item.directStreams
+        val (_, html) = fetchFirstAvailable(listOf(vscHome), callTimeoutSec = 12L)
+        val match = VscParser.parseMatches(html).firstOrNull { it.id == item.id }
+        return match?.directStreams.orEmpty()
+    }
+
+    // --- 4. CoLaTv ---
+    suspend fun fetchCoLaTv(config: RemoteConfig): List<FootballItem> {
+        val bases = (config.urlsFor("colatv") + listOf(coLaTvBase)).distinct()
+        val candidates = bases.map { "${it.trimEnd('/')}/api/matches?t=${System.currentTimeMillis()}" }
+        val (finalUrl, body) = fetchFirstAvailable(candidates, callTimeoutSec = 12L)
+        coLaTvBase = URL(finalUrl).let { "${it.protocol}://${it.host}" }
+        return CoLaTvParser.parseMatches(body, footballOnly = false)
+    }
+
+    suspend fun resolveCoLaTv(item: FootballItem): List<StreamOption> {
+        if (item.directStreams.isNotEmpty()) return item.directStreams
+        val url = "${coLaTvBase.trimEnd('/')}/api/matches?t=${System.currentTimeMillis()}"
+        val (_, body) = fetchFirstAvailable(listOf(url), callTimeoutSec = 12L)
+        val match = CoLaTvParser.parseMatches(body, footballOnly = false).firstOrNull { it.id == item.id }
+        return match?.directStreams.orEmpty()
+    }
+
+    // --- 5. ON Plus Football Highlights ---
     suspend fun fetchOnPlusHighlights(config: RemoteConfig): List<FootballItem> {
         val (_, body) = fetchFirstAvailable(config.urlsFor("onplusApi"))
         val data = JSONObject(body).optJSONArray("data") ?: return emptyList()
@@ -433,54 +488,27 @@ class DirectProviders(private val client: OkHttpClient) {
 
     // --- 4. HighLight 24h ---
     suspend fun fetchHighlight24(config: RemoteConfig): List<FootballItem> {
-        val (finalUrl, html) = fetchFirstAvailable(config.urlsFor("highlight24"))
-        val origin = URL(finalUrl).let { "${it.protocol}://${it.host}" }
-        val out = ArrayList<FootballItem>()
-        val seen = HashSet<String>()
-        val artRegex = Regex("""<article\b[\s\S]*?</article>""", RegexOption.IGNORE_CASE)
-        val linkRegex = Regex("""href=["']([^"']*video-bong-da[^"']+)["'][^>]*>([\s\S]*?)</a>""", RegexOption.IGNORE_CASE)
-        val imgRegex = Regex("""<img\b[^>]*?(?:data-original|data-src|src)=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
-
-        for (artMatch in artRegex.findAll(html)) {
-            val art = artMatch.value
-            val linkM = linkRegex.find(art) ?: continue
-            val rawHref = linkM.groupValues[1]
-            val href = if (rawHref.startsWith("http")) rawHref else "$origin$rawHref"
-            if (!seen.add(href)) continue
-
-            var rawTitle = decodeEntities(linkM.groupValues[2].replace(Regex("<[^>]+>"), " ").replace(Regex("\\s+"), " ").trim())
-            if (rawTitle.isEmpty()) {
-                rawTitle = Regex("""title=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
-                    .find(art)?.groupValues?.get(1)?.let(::decodeEntities) ?: "Highlight Bóng đá"
-            }
-            rawTitle = rawTitle.replace(Regex("^Video bóng đá\\s*", RegexOption.IGNORE_CASE), "").trim()
-            val paren = Regex("""^(.*?)\s*\(([^)]+)\)$""").find(rawTitle)
-            val title = paren?.groupValues?.get(1)?.trim() ?: rawTitle
-            val league = paren?.groupValues?.get(2)?.trim() ?: "Highlight 24h"
-            val poster = imgRegex.find(art)?.groupValues?.get(1).orEmpty()
-            val encoded = Base64.encodeToString(href.toByteArray(Charsets.UTF_8), Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
-
-            out.add(
-                FootballItem(
-                    id = "hl24:$encoded",
-                    provider = "HighLight 24h",
-                    type = "highlight",
-                    title = title,
-                    league = league,
-                    commentator = "",
-                    homeTeam = "",
-                    awayTeam = "",
-                    homeLogo = "",
-                    awayLogo = "",
-                    poster = poster,
-                    startTimeEpochSec = 0L,
-                    isLive = false,
-                    target = href
+        val candidates = (config.urlsFor("highlight24") + listOf(
+            "https://www.24h.com.vn/video-highlight-c953.html",
+            "https://www.24h.com.vn/video-bong-da-hot-c508.html"
+        )).distinct()
+        var lastError: Exception? = null
+        for (url in candidates) {
+            try {
+                val (finalUrl, html) = getText(url, callTimeoutSec = 15L)
+                val items = Highlight24Parser.parseHighlights(html)
+                android.util.Log.d(
+                    "BongDaTV",
+                    "24h url=$url final=$finalUrl len=${html.length} items=${items.size}"
                 )
-            )
-            if (out.size >= 25) break
+                if (items.isNotEmpty()) return items
+            } catch (e: Exception) {
+                android.util.Log.d("BongDaTV", "24h url=$url ERR ${e.javaClass.simpleName}: ${e.message}")
+                lastError = e
+            }
         }
-        return out
+        if (lastError != null) throw lastError
+        return emptyList()
     }
 
     suspend fun resolveHighlight24(articleUrl: String): List<StreamOption> {
@@ -502,7 +530,38 @@ class DirectProviders(private val client: OkHttpClient) {
         }
     }
 
-    // --- 5. Extra Feeds from GitHub sources.json (M3U / JSON) ---
+    // --- 5. Multi-Provider Sports Feed (S8 TV, Giờ Vàng, Sút Bóng, Xôi Gấc, Ném Biên, Chuối Chiên, Phá Làng, Gà Vàng, AntLive...) ---
+    @Volatile
+    private var multiFeedCacheItems: List<FootballItem> = emptyList()
+
+    @Volatile
+    private var multiFeedCacheAtMs: Long = 0L
+
+    suspend fun fetchMultiFeed(config: RemoteConfig, forceRefresh: Boolean = true): List<FootballItem> {
+        val nowMs = System.currentTimeMillis()
+        if (!forceRefresh && multiFeedCacheItems.isNotEmpty() && nowMs - multiFeedCacheAtMs < 60_000L) {
+            return multiFeedCacheItems
+        }
+        val candidates = config.urlsFor("multiFeed").distinct()
+        if (candidates.isEmpty()) return emptyList()
+        val (_, body) = fetchFirstAvailable(candidates, callTimeoutSec = 15L)
+        val items = MultiFeedParser.parse(body, disabledProviders = config.disabledProviders)
+        multiFeedCacheItems = items
+        multiFeedCacheAtMs = nowMs
+        android.util.Log.d(
+            "BongDaTV",
+            "MultiFeed parsed=${items.size} live=${items.count { it.isLive }} providers=${items.map { it.provider }.distinct().size}"
+        )
+        return items
+    }
+
+    suspend fun resolveMultiFeed(item: FootballItem, config: RemoteConfig): List<StreamOption> {
+        if (item.directStreams.isNotEmpty()) return item.directStreams
+        val items = fetchMultiFeed(config, forceRefresh = false)
+        return items.firstOrNull { it.id == item.id }?.directStreams.orEmpty()
+    }
+
+    // --- 6. Extra Feeds from GitHub sources.json (M3U / JSON) ---
     suspend fun fetchExtraFeed(feed: ExtraFeedConfig): List<FootballItem> {
         val (_, body) = getText(feed.url)
         return if (feed.type == "json" || body.trimStart().startsWith("{") || body.trimStart().startsWith("[")) {

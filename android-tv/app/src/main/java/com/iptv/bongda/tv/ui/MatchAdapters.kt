@@ -11,6 +11,7 @@ import com.iptv.bongda.tv.databinding.ItemMatchCardBinding
 import com.iptv.bongda.tv.databinding.ItemSectionRowBinding
 import com.iptv.bongda.tv.model.FootballItem
 import com.iptv.bongda.tv.model.SectionRow
+import com.iptv.bongda.tv.model.SportType
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -112,10 +113,24 @@ class MatchCardAdapter(
         fun bind(item: FootballItem) {
             currentItem = item
             val ctx = binding.root.context
-            binding.tvProvider.text = item.provider
+            binding.tvProvider.text = if (item.type != "highlight" && item.sourceCount > 1) {
+                "${item.sourceCount} nguồn"
+            } else {
+                item.provider
+            }
             binding.tvTitle.text = item.title
-            binding.tvLeague.text = item.league
-            binding.tvLeague.visibility = if (item.league.isNotEmpty()) View.VISIBLE else View.GONE
+            val leagueText = if (item.type != "highlight" && item.sportType != SportType.FOOTBALL) {
+                val label = item.sportType.label
+                when {
+                    item.league.isEmpty() -> label
+                    item.league.contains(label, ignoreCase = true) -> item.league
+                    else -> "$label • ${item.league}"
+                }
+            } else {
+                item.league
+            }
+            binding.tvLeague.text = leagueText
+            binding.tvLeague.visibility = if (leagueText.isNotEmpty()) View.VISIBLE else View.GONE
             if (item.commentator.isNotEmpty() && item.type != "highlight") {
                 binding.tvBlv.text = "BLV: ${item.commentator}"
                 binding.tvBlv.visibility = View.VISIBLE
@@ -135,7 +150,9 @@ class MatchCardAdapter(
                     val since = if (item.startTimeEpochSec > 0L) {
                         " từ ${hourFormat.format(Date(item.startTimeEpochSec * 1000L))}"
                     } else ""
-                    val phase = if (item.statusLabel.isNotEmpty()) " • ${item.statusLabel}" else ""
+                    val phase = if (item.statusLabel.isNotEmpty() && !item.statusLabel.equals("LIVE", ignoreCase = true)) {
+                        " • ${item.statusLabel}"
+                    } else ""
                     binding.tvBadge.text = "• LIVE$since$phase"
                     binding.tvBadge.background = ContextCompat.getDrawable(ctx, R.drawable.badge_live_bg)
                 }

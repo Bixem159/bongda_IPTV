@@ -17,7 +17,13 @@ object HttpClientProvider {
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 
     private val DOH_FIRST_KEYWORDS = listOf(
-        "xoilac", "socolive", "vnres", "sportlive", "sportpulse", "apiscore"
+        "xoilac", "socolive", "vnres", "sportlive", "sportpulse", "apiscore",
+        // Xôi Lạc player/stream CDN hosts (may be DNS-blocked by some ISPs)
+        "domainkqt", "zundrix", "quarnex", "quickscoreboardz",
+        // VSC site/stream CDN hosts
+        "vsc9", "ebaclofen", "cdnx.tech",
+        // CoLaTv API/stream CDN hosts
+        "colatv", "hztx2020", "wecile", "yefpwmc"
     )
 
     @Volatile

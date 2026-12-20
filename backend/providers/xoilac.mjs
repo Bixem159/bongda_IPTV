@@ -177,7 +177,8 @@ export async function resolveStreams(matchUrl) {
   });
   const html = res.text;
   const origin = new URL(res.url).origin;
-  const headers = { 'User-Agent': DEFAULT_UA, Referer: `${origin}/` };
+  const ajaxHeaders = { 'User-Agent': DEFAULT_UA, Referer: `${origin}/` };
+  const fallbackHeaders = { 'User-Agent': DEFAULT_UA };
   const streams = [];
 
   // 1. Check var list_stream = [[...]]
@@ -188,15 +189,22 @@ export async function resolveStreams(matchUrl) {
       const ajaxUrls = [...new Set(arr.map((item) => Array.isArray(item) ? item[0] : item).filter(Boolean))];
       const settled = await Promise.allSettled(
         ajaxUrls.slice(0, 4).map(async (ajaxUrl, idx) => {
-          const r = await fetchText(ajaxUrl, { headers, timeoutMs: 6000 });
+          // The player iframe is served from the ajax host (e.g. xlz.domainkqt.cc).
+          // Its CDN only allows that origin as Referer; the match-page origin gets 403.
+          const streamHeaders = {
+            'User-Agent': DEFAULT_UA,
+            Referer: `${new URL(ajaxUrl).origin}/`,
+          };
+          const r = await fetchText(ajaxUrl, { headers: ajaxHeaders, timeoutMs: 6000 });
+          const urlStream = r.text.match(/var\s+urlStream\s*=\s*["']([^"']+)["']/);
           const m3u8 = r.text.match(/https?:\/\/[^\s"'\\<>]+\.(?:m3u8|flv)[^\s"'\\<>]*/i);
-          if (m3u8) {
-            const url = m3u8[0].replace(/\\\//g, '/');
+          const url = (urlStream?.[1] || m3u8?.[0] || '').replace(/\\\//g, '/');
+          if (url) {
             return {
               label: `Server ${idx + 1}`,
               url,
               type: url.includes('.flv') ? 'flv' : 'hls',
-              headers,
+              headers: streamHeaders,
             };
           }
           // Sometimes ajax returns JSON { link / url / stream }
@@ -208,7 +216,7 @@ export async function resolveStreams(matchUrl) {
                 label: `Server ${idx + 1}`,
                 url: cand,
                 type: cand.includes('.flv') ? 'flv' : 'hls',
-                headers,
+                headers: streamHeaders,
               };
             }
           } catch {}
@@ -230,7 +238,7 @@ export async function resolveStreams(matchUrl) {
         label: `HLS ${i + 1}`,
         url: u,
         type: u.includes('.flv') ? 'flv' : 'hls',
-        headers,
+        headers: fallbackHeaders,
       });
     }
   }

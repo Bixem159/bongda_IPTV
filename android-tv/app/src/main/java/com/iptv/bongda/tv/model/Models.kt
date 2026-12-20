@@ -13,8 +13,26 @@ enum class FetchMode(val id: String) {
     }
 }
 
-enum class ContentFilter {
-    ALL, LIVE, HIGHLIGHT
+enum class MainTab {
+    FOOTBALL, OTHER_SPORTS, HIGHLIGHT
+}
+
+enum class FootballSubFilter {
+    ALL, LIVE, TODAY, UPCOMING
+}
+
+enum class SportType(val id: String, val label: String) {
+    FOOTBALL("football", "Bóng đá"),
+    BASKETBALL("basketball", "Bóng rổ"),
+    VOLLEYBALL("volleyball", "Bóng chuyền"),
+    TENNIS("tennis", "Tennis"),
+    ESPORTS("esports", "E-sports"),
+    OTHER("other", "Khác");
+
+    companion object {
+        fun fromId(id: String?): SportType =
+            entries.firstOrNull { it.id.equals(id, ignoreCase = true) } ?: FOOTBALL
+    }
 }
 
 data class StreamOption(
@@ -27,6 +45,15 @@ data class StreamOption(
 data class AltSourceTarget(
     val label: String,
     val target: String
+) : Serializable
+
+data class ProviderSourceRef(
+    val id: String,
+    val provider: String,
+    val target: String,
+    val commentator: String = "",
+    val directStreams: List<StreamOption> = emptyList(),
+    val altTargets: List<AltSourceTarget> = emptyList()
 ) : Serializable
 
 data class FootballItem(
@@ -47,8 +74,39 @@ data class FootballItem(
     val directStreams: List<StreamOption> = emptyList(),
     val statusLabel: String = "",
     val scoreText: String = "",
-    val altTargets: List<AltSourceTarget> = emptyList()
-) : Serializable
+    val altTargets: List<AltSourceTarget> = emptyList(),
+    val sport: String = SportType.FOOTBALL.id,
+    val mergedSources: List<ProviderSourceRef> = emptyList()
+) : Serializable {
+
+    val sportType: SportType
+        get() = SportType.fromId(sport)
+
+    val effectiveSources: List<ProviderSourceRef>
+        get() = if (mergedSources.isNotEmpty()) {
+            mergedSources
+        } else {
+            listOf(
+                ProviderSourceRef(
+                    id = id,
+                    provider = provider,
+                    target = target,
+                    commentator = commentator,
+                    directStreams = directStreams,
+                    altTargets = altTargets
+                )
+            )
+        }
+
+    val sourceCount: Int
+        get() = effectiveSources.size
+
+    val distinctProviderNames: List<String>
+        get() = effectiveSources.map { it.provider }.filter { it.isNotBlank() }.distinct()
+
+    val providerSummary: String
+        get() = distinctProviderNames.joinToString(" • ").ifEmpty { provider }
+}
 
 data class ExtraFeedConfig(
     val name: String,
@@ -73,7 +131,13 @@ data class RemoteConfig(
             "xoilac" to listOf("https://xoilacz.vip", "https://xoilacvav.tv"),
             "onplusApi" to listOf("https://tv-web.api.vinasports.com.vn/api/v2/publish/events/"),
             "onplusWeb" to listOf("https://onplus.com.vn"),
-            "highlight24" to listOf("https://www.24h.com.vn/video-highlight-c953.html")
+            "highlight24" to listOf("https://www.24h.com.vn/video-highlight-c953.html"),
+            "vsc" to listOf("https://vsc9.vip"),
+            "colatv" to listOf("https://api.colatv88xd.cc"),
+            "multiFeed" to listOf(
+                "https://pub-5ead3f4154b54b7d8fb7e59d5ce390d1.r2.dev/feed-3ccb7e91b69cd9d3.json",
+                "https://kienplayer.vercel.app/api/feed_722261547624"
+            )
         )
     }
 }

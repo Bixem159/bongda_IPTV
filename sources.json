@@ -1,6 +1,8 @@
 {
   "version": 1,
-  "disabledProviders": [],
+  "disabledProviders": [
+    "khoga"
+  ],
   "domains": {
     "socolive": [
       "https://json.vnres.co"
@@ -17,6 +19,16 @@
     ],
     "highlight24": [
       "https://www.24h.com.vn/video-highlight-c953.html"
+    ],
+    "vsc": [
+      "https://vsc9.vip"
+    ],
+    "colatv": [
+      "https://api.colatv88xd.cc"
+    ],
+    "multiFeed": [
+      "https://pub-5ead3f4154b54b7d8fb7e59d5ce390d1.r2.dev/feed-3ccb7e91b69cd9d3.json",
+      "https://kienplayer.vercel.app/api/feed_722261547624"
     ]
   },
   "extraFeeds": [
